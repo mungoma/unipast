@@ -111,7 +111,6 @@ PBKDF2_ITERATIONS = 200_000
 CODE_TTL_SECONDS = 600
 CODE_MAX_ATTEMPTS = 5
 RESEND_COOLDOWN_SECONDS = 60
-EMAIL_PATTERN = re.compile(r"^[^@\s<>]+@[^@\s<>]+\.[^@\s<>]+$")
 READER_PAGE_WIDTH = 1400  # pixels per rendered page: sharp on screen, PDF never sent to the browser
 READER_MAX_PAGES = 80
 GEMINI_DEFAULT_MODEL = "gemini-3.5-flash"
@@ -1741,8 +1740,8 @@ def render_password_reset_screen():
             entered = st.text_input("Email Address", placeholder="student@example.com").strip().lower()
             channel = st.radio("Send the code by", ["Email", "SMS"], horizontal=True)
             if st.form_submit_button("Send reset code"):
-                if not EMAIL_PATTERN.match(entered):
-                    st.error("Enter a valid email address.")
+                if not entered:
+                    st.error("Enter the email address of your account.")
                 elif entered == ADMIN_EMAIL:
                     st.error("The admin password cannot be reset here.")
                 else:
@@ -1840,8 +1839,9 @@ def render_auth_screen():
                 channel = st.radio("Send my verification code by", available, horizontal=True)
                 if st.form_submit_button("Create account", type="primary", width="stretch"):
                     phone = normalize_phone(phone_raw) if phone_raw.strip() else None
-                    if not EMAIL_PATTERN.match(email):
-                        st.error("Enter a valid email address.")
+                    # No format check: the emailed verification code proves the address is real.
+                    if not email:
+                        st.error("Enter your email address.")
                     elif len(password) < 8:
                         st.error("Password must be at least 8 characters.")
                     elif password != confirm:
