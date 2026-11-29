@@ -258,6 +258,8 @@ def init_db():
     cursor = conn.cursor()
     cursor.execute("CREATE TABLE IF NOT EXISTS users (email TEXT PRIMARY KEY, password TEXT NOT NULL)")
     add_column_if_missing(cursor, "users", "phone", "TEXT")
+    add_column_if_missing(cursor, "users", "student_number", "TEXT")
+    cursor.execute("CREATE UNIQUE INDEX IF NOT EXISTS idx_users_student_number ON users(student_number) WHERE student_number IS NOT NULL")
     if add_column_if_missing(cursor, "users", "verified", "INTEGER NOT NULL DEFAULT 0"):
         # Accounts created before verification existed stay usable.
         cursor.execute("UPDATE users SET verified = 1")
@@ -477,7 +479,51 @@ def confirm_verification_code(email, code, new_password=None):
     return True, "Password updated. You can now sign in with your new password." if new_password is not None else "Account verified."
 
 
-def register_user(email, password, phone, verified=False):
+STUDENT_NUMBER_PATTERN = re.compile(r"^[A-Z0-9][A-Z0-9/\-]{3,24}$")
+
+
+def normalize_student_number(raw):
+    """Upper-case, no spaces: '21/u/1234' -> '21/U/1234', '2100 700 123' -> '2100700123'. None if not plausible."""
+    value = re.sub(r"\s+", "", raw or "").upper()
+    return value if STUDENT_NUMBER_PATTERN.fullmatch(value) and any(ch.isdigit() for ch in value) else None
+
+
+def student_number_taken(student_number, except_email=None):
+    conn = get_db_connection()
+    row = conn.execute("SELECT email FROM users WHERE student_number = ?", (student_number,)).fetchone()
+    conn.close()
+    return bool(row) and row[0] != except_email
+
+
+def email_for_login(identifier):
+    """Sign-in accepts an email or a student number; return the account's email (or the input if no match)."""
+    identifier = (identifier or "").strip()
+    if "@" in identifier:
+        return identifier.lower()
+    student_number = normalize_student_number(identifier)
+    if not student_number:
+        return identifier.lower()
+    conn = get_db_connection()
+    row = conn.execute("SELECT email FROM users WHERE student_number = ?", (student_number,)).fetchone()
+    conn.close()
+    return row[0] if row else identifier.lower()
+
+
+def get_student_number(email):
+    conn = get_db_connection()
+    row = conn.execute("SELECT student_number FROM users WHERE email = ?", (email,)).fetchone()
+    conn.close()
+    return row[0] if row else None
+
+
+def set_student_number(email, student_number):
+    conn = get_db_connection()
+    conn.execute("UPDATE users SET student_number = ? WHERE email = ?", (student_number, email))
+    conn.commit()
+    conn.close()
+
+
+def register_user(email, password, phone, verified=False, student_number=None):
     """Create an account (unverified unless verified=True). An unverified account can be registered again (e.g. typo in phone)."""
     conn = get_db_connection()
     cursor = conn.cursor()
@@ -487,13 +533,13 @@ def register_user(email, password, phone, verified=False):
         return False
     if row:
         cursor.execute(
-            "UPDATE users SET password = ?, phone = ?, verified = ? WHERE email = ?",
-            (hash_password(password), phone, int(verified), email),
+            "UPDATE users SET password = ?, phone = ?, verified = ?, student_number = ? WHERE email = ?",
+            (hash_password(password), phone, int(verified), student_number, email),
         )
     else:
         cursor.execute(
-            "INSERT INTO users (email, password, phone, verified) VALUES (?, ?, ?, ?)",
-            (email, hash_password(password), phone, int(verified)),
+            "INSERT INTO users (email, password, phone, verified, student_number) VALUES (?, ?, ?, ?, ?)",
+            (email, hash_password(password), phone, int(verified), student_number),
         )
     conn.commit()
     conn.close()
@@ -1792,21 +1838,27 @@ def render_simple_registration():
     """Sign-up without a verification code: the email only has to look valid. The account works at once."""
     with st.form("register_form"):
         email = st.text_input("Email address", placeholder="student@example.com").strip().lower()
+        student_raw = st.text_input("Student number (optional, lets you sign in with it)", placeholder="e.g. 2100712345 or 21/U/12345")
         phone_raw = st.text_input("Phone number (optional, for Mobile Money)", placeholder="07XXXXXXXX or +2567XXXXXXXX")
         cols = st.columns(2)
         password = cols[0].text_input("Password (8+ characters)", type="password")
         confirm = cols[1].text_input("Confirm password", type="password")
         if st.form_submit_button("Create account", type="primary", width="stretch"):
             phone = normalize_phone(phone_raw) if phone_raw.strip() else None
+            student_number = normalize_student_number(student_raw) if student_raw.strip() else None
             if not EMAIL_PATTERN.match(email):
                 st.error("Enter a valid email address, e.g. student@example.com.")
+            elif student_raw.strip() and not student_number:
+                st.error("Enter your student number as printed on your student ID, e.g. 2100712345 or 21/U/12345.")
+            elif student_number and student_number_taken(student_number):
+                st.error("This student number is already linked to another account.")
             elif len(password) < 8:
                 st.error("Password must be at least 8 characters.")
             elif password != confirm:
                 st.error("Passwords do not match.")
             elif phone_raw.strip() and not phone:
                 st.error("Enter a valid phone number, e.g. 0772123456 or +256772123456.")
-            elif email == ADMIN_EMAIL or not register_user(email, password, phone, verified=True):
+            elif email == ADMIN_EMAIL or not register_user(email, password, phone, verified=True, student_number=student_number):
                 st.error("This email is already registered. Please sign in.")
             else:
                 st.session_state.logged_in = True
@@ -1835,7 +1887,8 @@ def render_auth_screen():
         sign_in_tab, register_tab = st.tabs(["Sign in", "Create account"])
         with sign_in_tab:
             with st.form("sign_in_form"):
-                email = st.text_input("Email address", placeholder="student@example.com").strip().lower()
+                identifier = st.text_input("Email or student number", placeholder="student@example.com or 2100712345")
+                email = email_for_login(identifier)
                 password = st.text_input("Password", type="password")
                 if st.form_submit_button("Sign in", type="primary", width="stretch"):
                     status = authenticate(email, password) if email and password else "invalid"
@@ -1848,7 +1901,7 @@ def render_auth_screen():
                     elif status == "locked":
                         st.error(f"Too many failed sign-ins. Try again in {login_locked_for(email) // 60 + 1} minute(s), or reset your password.")
                     else:
-                        st.error("Invalid email or password.")
+                        st.error("Invalid email/student number or password.")
             if st.button("Forgot your password?", type="tertiary"):
                 st.session_state.reset_mode = True
                 st.rerun()
@@ -1901,6 +1954,24 @@ def sign_out():
         del st.session_state[key]
 
 
+def render_student_number_box():
+    current = get_student_number(st.session_state.current_user)
+    with st.expander(f"🎓 Student no: {current}" if current else "🎓 Add your student number"):
+        st.caption("Lets you sign in with your student number instead of your email.")
+        with st.form("student_number_form", border=False):
+            raw = st.text_input("Student number", value=current or "", placeholder="e.g. 2100712345")
+            if st.form_submit_button("Save", width="stretch"):
+                value = normalize_student_number(raw)
+                if not value:
+                    st.error("Enter your student number as printed on your student ID.")
+                elif student_number_taken(value, except_email=st.session_state.current_user):
+                    st.error("This student number is already linked to another account.")
+                else:
+                    set_student_number(st.session_state.current_user, value)
+                    st.session_state.flash = f"Student number {value} saved. You can now sign in with it."
+                    st.rerun()
+
+
 def render_sidebar():
     with st.sidebar:
         st.markdown("## 🎓 UNIPAST")
@@ -1909,6 +1980,8 @@ def render_sidebar():
             f'<div class="up-user">{role}<br><b>{escape(st.session_state.current_user)}</b></div>',
             unsafe_allow_html=True,
         )
+        if not is_admin():
+            render_student_number_box()
         options = [NAV_HOME, NAV_BROWSE, NAV_MINE] + ([NAV_ADMIN] if is_admin() else [])
         st.radio("Navigate", options, key="nav", label_visibility="collapsed", on_change=close_paper)
         st.divider()
