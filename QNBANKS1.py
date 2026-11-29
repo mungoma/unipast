@@ -100,11 +100,11 @@ PAYMENT_AMOUNT = 200
 # UNIPAST_ENV=production (set in the Dockerfile) turns off everything meant only for local testing:
 # verification codes are never shown on screen and the built-in admin password is refused.
 PRODUCTION = os.environ.get("UNIPAST_ENV", "").strip().lower() == "production"
-DEFAULT_ADMIN_PASSWORD = "admin457"
-ADMIN_EMAIL = os.environ.get("ADMIN_EMAIL", "admin@mak.com").strip().lower()
-ADMIN_PASSWORD = os.environ.get("ADMIN_PASSWORD", "" if PRODUCTION else DEFAULT_ADMIN_PASSWORD)
-if PRODUCTION and (len(ADMIN_PASSWORD) < 12 or ADMIN_PASSWORD == DEFAULT_ADMIN_PASSWORD):
-    ADMIN_PASSWORD = ""  # admin sign-in stays disabled until a strong ADMIN_PASSWORD is set on the server
+# Built-in admin login: admin@muk.com. Only a hash of its password is kept here. An ADMIN_EMAIL /
+# ADMIN_PASSWORD environment variable on the server replaces it.
+ADMIN_EMAIL = os.environ.get("ADMIN_EMAIL", "admin@muk.com").strip().lower()
+ADMIN_PASSWORD = os.environ.get("ADMIN_PASSWORD", "")
+ADMIN_PASSWORD_HASH = "pbkdf2_sha256$200000$9f605c4764071a427c884f76c00d1228$5c2c6138482ff45fc780b65ec8991eb9683c9c1095727de73e6c8824f35b682b"
 LOGIN_MAX_FAILURES = 5
 LOGIN_LOCK_SECONDS = 15 * 60
 # Off by default: new accounts work straight away after an email-format check.
@@ -614,7 +614,8 @@ def authenticate(email, password):
     """Return 'ok', 'unverified', 'locked' or 'invalid'."""
     if login_locked_for(email):
         return "locked"
-    if ADMIN_PASSWORD and email == ADMIN_EMAIL and hmac.compare_digest(password, ADMIN_PASSWORD):
+    admin_ok = hmac.compare_digest(password, ADMIN_PASSWORD) if ADMIN_PASSWORD else password_matches(ADMIN_PASSWORD_HASH, password)
+    if email == ADMIN_EMAIL and admin_ok:
         record_login_result(email, True)
         return "ok"
     conn = get_db_connection()

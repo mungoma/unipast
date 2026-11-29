@@ -12,7 +12,7 @@ services:
         value: production
       - key: ADMIN_EMAIL
         sync: false
-      - key: ADMIN_PASSWORD   # at least 12 characters; admin sign-in is disabled until set
+      - key: ADMIN_PASSWORD   # optional: replaces the built-in admin password
         sync: false
       - key: SMTP_HOST
         sync: false

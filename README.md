@@ -15,13 +15,12 @@ cp .env.example .env        # optional: fill in what you need
 venv/bin/streamlit run QNBANKS1.py
 ```
 
-Without email/SMS settings, local runs show verification codes on screen; the default admin is
-`admin@mak.com` / `admin457` (local only).
+The built-in admin login is `admin@muk.com` (its password is stored only as a hash in
+`QNBANKS1.py`). `ADMIN_EMAIL` / `ADMIN_PASSWORD` environment variables replace it.
 
 ## Deploy (Render, Docker)
 
-The image runs with `UNIPAST_ENV=production`: admin sign-in is disabled until `ADMIN_PASSWORD`
-(12+ characters) is set, and verification codes are never shown on screen. Sign-up only checks the
+The image runs with `UNIPAST_ENV=production`: verification codes are never shown on screen. Sign-up only checks the
 email format by default; set `REQUIRE_EMAIL_VERIFICATION=true` (plus SMTP or Africa's Talking) to
 require an emailed 6-digit code before an account works. Set secrets in the Render dashboard, never in git:
 `ADMIN_EMAIL`, `ADMIN_PASSWORD`, `SMTP_HOST`, `SMTP_PORT`, `SMTP_USER`, `SMTP_PASSWORD`,
