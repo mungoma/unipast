@@ -1,0 +1,30 @@
+# Render Blueprint for the UNIPAST Streamlit app.
+# Values marked sync: false are secrets: enter them in the Render dashboard, never in this file.
+services:
+  - type: web
+    name: unipast
+    runtime: docker
+    plan: free            # free has no persistent disk: data is wiped on every restart/redeploy/sleep
+    region: frankfurt
+    healthCheckPath: /_stcore/health
+    envVars:
+      - key: UNIPAST_ENV
+        value: production
+      - key: ADMIN_EMAIL
+        sync: false
+      - key: ADMIN_PASSWORD   # at least 12 characters; admin sign-in is disabled until set
+        sync: false
+      - key: SMTP_HOST
+        sync: false
+      - key: SMTP_PORT
+        sync: false
+      - key: SMTP_USER
+        sync: false
+      - key: SMTP_PASSWORD
+        sync: false
+      - key: SMTP_FROM
+        sync: false
+      - key: GEMINI_API_KEY
+        sync: false
+      - key: PAYMENT_MOMO_NUMBER
+        sync: false

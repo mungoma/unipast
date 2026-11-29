@@ -1,0 +1,31 @@
+# Makerere University colours: corporate red, green and black.
+[theme]
+base = "light"
+primaryColor = "#C00000"
+backgroundColor = "#FFFFFF"
+secondaryBackgroundColor = "#F3F7F3"
+textColor = "#111111"
+linkColor = "#007A00"
+borderColor = "#D6DED6"
+redColor = "#C00000"
+greenColor = "#007A00"
+headingFontWeights = [700, 700, 600, 600, 600, 600]
+
+[theme.sidebar]
+backgroundColor = "#111111"
+secondaryBackgroundColor = "#262626"
+textColor = "#FFFFFF"
+primaryColor = "#E03030"
+linkColor = "#4CC94C"
+borderColor = "#333333"
+
+[server]
+headless = true
+maxUploadSize = 50
+
+[client]
+# Hide the developer menu and "Deploy" button from students.
+toolbarMode = "viewer"
+
+[browser]
+gatherUsageStats = false

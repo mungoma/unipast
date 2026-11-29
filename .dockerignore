@@ -1,0 +1,6 @@
+# Only the app, its catalog, requirements and theme go into the image.
+*
+!QNBANKS1.py
+!lib/UNIVERSITIES QNBANK.py
+!requirements.txt
+!.streamlit/config.toml
