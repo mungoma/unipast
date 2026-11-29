@@ -21,9 +21,11 @@ import re
 import secrets
 import smtplib
 import sqlite3
+import tempfile
 import time
 import urllib.error
 import urllib.request
+import zipfile
 from datetime import datetime
 from email.message import EmailMessage
 from html import escape
@@ -1666,11 +1668,343 @@ def render_admin_payments():
     )
 
 
+# ---------------------------------------------------------------------------
+# Admin: database (view, edit, backup and restore)
+# ---------------------------------------------------------------------------
+
+BACKUP_DB_NAME = "portal.db"
+BACKUP_PAPERS_DIR = "uploaded_papers/"
+SQLITE_HEADER = b"SQLite format 3\x00"
+
+
+def build_backup_zip():
+    """A .zip with a consistent copy of the database plus every uploaded paper file."""
+    with tempfile.TemporaryDirectory() as tmp:
+        copy_path = os.path.join(tmp, BACKUP_DB_NAME)
+        source, target = get_db_connection(), sqlite3.connect(copy_path)
+        source.backup(target)  # safe while the app is running
+        source.close()
+        target.close()
+        buffer = io.BytesIO()
+        with zipfile.ZipFile(buffer, "w", zipfile.ZIP_DEFLATED) as archive:
+            archive.write(copy_path, BACKUP_DB_NAME)
+            for name in sorted(os.listdir(UPLOAD_DIR)):
+                path = os.path.join(UPLOAD_DIR, name)
+                if os.path.isfile(path):
+                    archive.write(path, BACKUP_PAPERS_DIR + name)
+        return buffer.getvalue()
+
+
+def restore_backup_zip(data):
+    """Replace the database and paper files with those in a backup .zip. Returns (ok, message)."""
+    try:
+        archive = zipfile.ZipFile(io.BytesIO(data))
+    except zipfile.BadZipFile:
+        return False, "That file is not a UNIPAST backup (.zip)."
+    with archive:
+        names = archive.namelist()
+        if BACKUP_DB_NAME not in names:
+            return False, "This backup has no portal.db inside."
+        db_bytes = archive.read(BACKUP_DB_NAME)
+        if not db_bytes.startswith(SQLITE_HEADER):
+            return False, "portal.db in this backup is not a database file."
+        with tempfile.TemporaryDirectory() as tmp:
+            candidate_path = os.path.join(tmp, "restore.db")
+            with open(candidate_path, "wb") as candidate_file:
+                candidate_file.write(db_bytes)
+            candidate = sqlite3.connect(candidate_path)
+            try:
+                healthy = candidate.execute("PRAGMA integrity_check").fetchone()[0] == "ok"
+                has_users = candidate.execute("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'users'").fetchone()
+            except sqlite3.DatabaseError:
+                healthy = has_users = False
+            if not (healthy and has_users):
+                candidate.close()
+                return False, "portal.db in this backup is damaged or is not a UNIPAST database."
+            target = get_db_connection()
+            candidate.backup(target)  # replaces the whole live database
+            candidate.close()
+            target.close()
+        restored = 0
+        for name in names:
+            file_name = os.path.basename(name)  # never trust folders inside the zip
+            if name.startswith(BACKUP_PAPERS_DIR) and file_name.lower().endswith(".pdf") and not file_name.startswith("."):
+                with open(os.path.join(UPLOAD_DIR, file_name), "wb") as paper_file:
+                    paper_file.write(archive.read(name))
+                restored += 1
+    init_db()  # brings an older backup up to the current tables and catalog
+    load_catalog.clear()
+    return True, f"Restored the database and {restored} paper file(s)."
+
+
+def db_rows(sql, params=()):
+    conn = get_db_connection()
+    rows = conn.execute(sql, params).fetchall()
+    conn.close()
+    return rows
+
+
+def db_write(statements):
+    """Run (sql, params) pairs in one transaction."""
+    conn = get_db_connection()
+    with conn:
+        for sql, params in statements:
+            conn.execute(sql, params)
+    conn.close()
+
+
+def pick_row(label, options, key, format_func):
+    """Selectbox whose choice can be changed after a save (via key + '_next') without a Streamlit error."""
+    if key + "_next" in st.session_state:
+        st.session_state[key] = st.session_state.pop(key + "_next")
+    if st.session_state.get(key) not in options:
+        st.session_state[key] = None
+    return st.selectbox(label, [None] + options, format_func=lambda v: "— Choose —" if v is None else format_func(v), key=key)
+
+
+def matches(query, *values):
+    return not query or any(query in str(value or "").lower() for value in values)
+
+
+def render_db_overview():
+    counts = {
+        "Users": db_rows("SELECT COUNT(*) FROM users")[0][0],
+        "Payments": db_rows("SELECT COUNT(*) FROM downloads")[0][0],
+        "Papers": db_rows("SELECT COUNT(*) FROM papers")[0][0],
+        "Course units": db_rows("SELECT COUNT(*) FROM course_units")[0][0],
+    }
+    cols = st.columns(len(counts) + 1)
+    for col, (label, value) in zip(cols, counts.items()):
+        col.metric(label, f"{value:,}")
+    files = [os.path.join(UPLOAD_DIR, n) for n in os.listdir(UPLOAD_DIR) if os.path.isfile(os.path.join(UPLOAD_DIR, n))]
+    size_mb = (os.path.getsize(DB_PATH) + sum(os.path.getsize(f) for f in files)) / 1_048_576
+    cols[-1].metric("Data size", f"{size_mb:.1f} MB")
+    if PRODUCTION:
+        st.warning(
+            "On the current hosting plan this server's data is wiped whenever it restarts, redeploys or sleeps. "
+            "Download a backup after making changes, and restore it after a restart (Backup & restore tab)."
+        )
+
+
+def render_db_users():
+    query = st.text_input("Search users", key="db_user_search", placeholder="Email, student number or phone").strip().lower()
+    rows = db_rows(
+        """
+        SELECT users.email, users.student_number, users.phone, users.verified,
+               (SELECT COUNT(*) FROM downloads WHERE downloads.email = users.email)
+        FROM users ORDER BY users.email
+        """
+    )
+    rows = [row for row in rows if matches(query, *row[:3])]
+    st.dataframe(
+        [{"Email": e, "Student number": n or "—", "Phone": local_phone(p) or "—", "Verified": "✅" if v else "—", "Payments": c}
+         for e, n, p, v, c in rows],
+        hide_index=True, width="stretch",
+    )
+    email = pick_row("Edit a user", [row[0] for row in rows], "db_user_pick", lambda e: e)
+    if not email:
+        return
+    _, number, phone, verified, payments = next(row for row in rows if row[0] == email)
+    with st.form("db_edit_user"):
+        st.markdown(f"**Edit {email}**")
+        new_email = st.text_input("Email", value=email).strip().lower()
+        cols = st.columns(2)
+        new_number = cols[0].text_input("Student number", value=number or "")
+        new_phone = cols[1].text_input("Phone number", value=local_phone(phone))
+        new_verified = st.checkbox("Verified", value=bool(verified))
+        if st.form_submit_button("Save changes", type="primary"):
+            problem, student_number, phone_value = check_student_details(new_number, new_phone, except_email=email)
+            if not EMAIL_PATTERN.match(new_email):
+                st.error("Enter a valid email address.")
+            elif new_email != email and db_rows("SELECT 1 FROM users WHERE email = ?", (new_email,)):
+                st.error("Another account already uses that email.")
+            elif new_email == ADMIN_EMAIL:
+                st.error("That email is reserved for the admin.")
+            elif problem:
+                st.error(problem)
+            else:
+                db_write([
+                    ("UPDATE users SET email = ?, student_number = ?, phone = ?, verified = ? WHERE email = ?",
+                     (new_email, student_number, phone_value, int(new_verified), email)),
+                    ("UPDATE downloads SET email = ? WHERE email = ?", (new_email, email)),
+                    ("DELETE FROM login_failures WHERE email = ?", (email,)),
+                    ("DELETE FROM verification_codes WHERE email = ?", (email,)),
+                ])
+                st.session_state.db_user_pick_next = new_email
+                st.session_state.flash = f"Saved {new_email}."
+                st.rerun()
+    cols = st.columns(2)
+    with cols[0].form("db_user_password", clear_on_submit=True):
+        st.markdown("**Set a new password**")
+        new_password = st.text_input("New password (8+ characters)", type="password")
+        if st.form_submit_button("Set password"):
+            if len(new_password) < 8:
+                st.error("Password must be at least 8 characters.")
+            else:
+                db_write([
+                    ("UPDATE users SET password = ? WHERE email = ?", (hash_password(new_password), email)),
+                    ("DELETE FROM login_failures WHERE email = ?", (email,)),
+                ])
+                st.success("Password changed. Tell the student their new password.")
+    with cols[1].form("db_user_delete"):
+        st.markdown("**Delete this user**")
+        st.caption(f"Their {payments} payment record(s) are kept for your accounts.")
+        sure = st.checkbox(f"Yes, delete {email}")
+        if st.form_submit_button("Delete user"):
+            if not sure:
+                st.error("Tick the box to confirm.")
+            else:
+                db_write([
+                    ("DELETE FROM users WHERE email = ?", (email,)),
+                    ("DELETE FROM login_failures WHERE email = ?", (email,)),
+                    ("DELETE FROM verification_codes WHERE email = ?", (email,)),
+                ])
+                st.session_state.db_user_pick_next = None
+                st.session_state.flash = f"Deleted {email}."
+                st.rerun()
+
+
+def render_db_payments():
+    query = st.text_input("Search payments", key="db_pay_search", placeholder="Student, course code, reference or phone").strip().lower()
+    rows = db_rows(
+        "SELECT id, downloaded_at, email, course_code, course_name, amount, payment_reference, phone FROM downloads ORDER BY downloaded_at DESC"
+    )
+    rows = [row for row in rows if matches(query, row[2], row[3], row[4], row[6], row[7])]
+    st.dataframe(
+        [{"ID": i, "Paid at": t[:16].replace("T", " "), "Student": e, "Course unit": f"{c} {n}", "Amount": a, "Reference": r, "Phone": local_phone(p)}
+         for i, t, e, c, n, a, r, p in rows],
+        hide_index=True, width="stretch",
+    )
+    by_id = {row[0]: row for row in rows}
+    payment_id = pick_row("Edit a payment", list(by_id), "db_pay_pick", lambda i: f"#{i} · {by_id[i][2]} · {by_id[i][3]} · {by_id[i][6]}")
+    if not payment_id:
+        return
+    _, _, email, code, _, amount, reference, phone = by_id[payment_id]
+    with st.form("db_edit_payment"):
+        st.markdown(f"**Edit payment #{payment_id}** ({email}, {code})")
+        cols = st.columns(3)
+        new_amount = cols[0].number_input("Amount (UGX)", min_value=0, value=int(amount), step=100)
+        new_reference = cols[1].text_input("Reference", value=reference or "")
+        new_phone = cols[2].text_input("Phone", value=local_phone(phone))
+        if st.form_submit_button("Save changes", type="primary"):
+            phone_value = normalize_phone(new_phone) if new_phone.strip() else None
+            if new_phone.strip() and not phone_value:
+                st.error("Enter a valid phone number.")
+            else:
+                db_write([("UPDATE downloads SET amount = ?, payment_reference = ?, phone = ? WHERE id = ?",
+                           (int(new_amount), new_reference.strip(), phone_value, payment_id))])
+                st.session_state.flash = f"Saved payment #{payment_id}."
+                st.rerun()
+    with st.form("db_delete_payment"):
+        sure = st.checkbox(f"Yes, delete payment #{payment_id} (the student loses access to that paper)")
+        if st.form_submit_button("Delete payment"):
+            if not sure:
+                st.error("Tick the box to confirm.")
+            else:
+                db_write([("DELETE FROM downloads WHERE id = ?", (payment_id,))])
+                st.session_state.db_pay_pick_next = None
+                st.session_state.flash = f"Deleted payment #{payment_id}."
+                st.rerun()
+
+
+def render_db_papers():
+    query = st.text_input("Search papers", key="db_paper_search", placeholder="Course code, year or file name").strip().lower()
+    rows = db_rows("SELECT id, course_code, year, file_name, course_unit_id FROM papers ORDER BY id DESC")
+    rows = [row for row in rows if matches(query, row[1], row[2], row[3])]
+    st.dataframe(
+        [{"ID": i, "Course code": c, "Exam year": y, "Course unit ID": u or "— (matched by code)", "File": f,
+          "File on disk": "✅" if os.path.exists(os.path.join(UPLOAD_DIR, f)) else "❌ missing"}
+         for i, c, y, f, u in rows],
+        hide_index=True, width="stretch",
+    )
+    by_id = {row[0]: row for row in rows}
+    paper_id = pick_row("Edit a paper", list(by_id), "db_paper_pick", lambda i: f"#{i} · {by_id[i][1]} · {by_id[i][2]}")
+    if not paper_id:
+        return
+    _, code, year, file_name, unit_id = by_id[paper_id]
+    with st.form("db_edit_paper"):
+        st.markdown(f"**Edit paper #{paper_id}** ({file_name})")
+        cols = st.columns(3)
+        new_code = cols[0].text_input("Course code", value=code)
+        new_year = cols[1].text_input("Exam year", value=year)
+        new_unit = cols[2].text_input("Course unit ID (blank = match by code)", value=str(unit_id or ""))
+        if st.form_submit_button("Save changes", type="primary"):
+            unit_value = new_unit.strip()
+            if not new_code.strip() or not new_year.strip():
+                st.error("Course code and exam year are required.")
+            elif unit_value and not (unit_value.isdigit() and db_rows("SELECT 1 FROM course_units WHERE id = ?", (int(unit_value),))):
+                st.error("No course unit has that ID.")
+            else:
+                db_write([("UPDATE papers SET course_code = ?, year = ?, course_unit_id = ? WHERE id = ?",
+                           (new_code.strip(), new_year.strip(), int(unit_value) if unit_value else None, paper_id))])
+                st.session_state.flash = f"Saved paper #{paper_id}."
+                st.rerun()
+    with st.form("db_delete_paper"):
+        sure = st.checkbox(f"Yes, delete paper #{paper_id} and its PDF file")
+        if st.form_submit_button("Delete paper"):
+            if not sure:
+                st.error("Tick the box to confirm.")
+            else:
+                db_write([("DELETE FROM papers WHERE id = ?", (paper_id,))])
+                path = os.path.join(UPLOAD_DIR, os.path.basename(file_name))
+                if os.path.exists(path):
+                    os.remove(path)
+                st.session_state.db_paper_pick_next = None
+                st.session_state.flash = f"Deleted paper #{paper_id}."
+                st.rerun()
+
+
+def render_db_backup():
+    st.markdown("**Download a backup**")
+    st.caption("One .zip file with the whole database (users, payments, papers, catalog) and every uploaded PDF.")
+    if st.button("Prepare backup"):
+        st.session_state.db_backup = (build_backup_zip(), f"unipast-backup-{datetime.now():%Y-%m-%d-%H%M}.zip")
+    if st.session_state.get("db_backup"):
+        data, name = st.session_state.db_backup
+        st.download_button(f"⬇️ Download {name} ({len(data) / 1_048_576:.1f} MB)", data=data, file_name=name,
+                           mime="application/zip", type="primary", on_click="ignore")
+    st.divider()
+    st.markdown("**Restore from a backup**")
+    st.caption("Replaces everything on this server with the backup. Download a fresh backup first if you may need today's data.")
+    with st.form("db_restore", clear_on_submit=True):
+        uploaded = st.file_uploader("Backup file (.zip)", type=["zip"])
+        sure = st.checkbox("Yes, replace the current data with this backup")
+        if st.form_submit_button("Restore backup", type="primary"):
+            if not uploaded:
+                st.error("Choose a backup .zip file.")
+            elif not sure:
+                st.error("Tick the box to confirm.")
+            else:
+                ok, message = restore_backup_zip(uploaded.getvalue())
+                if ok:
+                    st.session_state.db_backup = None
+                    st.session_state.flash = message
+                    st.rerun()
+                st.error(message)
+
+
+def render_admin_database():
+    render_db_overview()
+    users_tab, payments_tab, papers_tab, backup_tab = st.tabs(["👥 Users", "💳 Payments", "📄 Papers", "💾 Backup & restore"])
+    with users_tab:
+        render_db_users()
+    with payments_tab:
+        render_db_payments()
+    with papers_tab:
+        render_db_papers()
+    with backup_tab:
+        render_db_backup()
+
+
 def render_admin_upload():
-    hero("Admin dashboard", "Upload papers, review payments and manage the university catalog.", compact=True)
-    upload_tab, papers_tab, payments_tab, catalog_tab = st.tabs(["📤 Upload paper", "📄 Papers", "💳 Payments", "🗂️ Catalog"])
+    hero("Admin dashboard", "Upload papers, manage the database, review payments and edit the university catalog.", compact=True)
+    upload_tab, database_tab, papers_tab, payments_tab, catalog_tab = st.tabs(
+        ["📤 Upload paper", "🗄️ Database", "📄 Papers", "💳 Payments", "🗂️ Catalog"]
+    )
     with upload_tab:
         render_paper_upload()
+    with database_tab:
+        render_admin_database()
     with papers_tab:
         render_admin_papers()
     with payments_tab:

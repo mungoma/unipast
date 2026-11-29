@@ -21,7 +21,7 @@ borderColor = "#333333"
 
 [server]
 headless = true
-maxUploadSize = 50
+maxUploadSize = 200
 
 [client]
 # Hide the developer menu and "Deploy" button from students.
