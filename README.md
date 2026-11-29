@@ -20,9 +20,10 @@ Without email/SMS settings, local runs show verification codes on screen; the de
 
 ## Deploy (Render, Docker)
 
-The image runs with `UNIPAST_ENV=production`: verification codes are never shown on screen,
-sign-ups stay closed until SMTP (or Africa's Talking) is configured, and admin sign-in is disabled
-until `ADMIN_PASSWORD` (12+ characters) is set. Set secrets in the Render dashboard, never in git:
+The image runs with `UNIPAST_ENV=production`: admin sign-in is disabled until `ADMIN_PASSWORD`
+(12+ characters) is set, and verification codes are never shown on screen. Sign-up only checks the
+email format by default; set `REQUIRE_EMAIL_VERIFICATION=true` (plus SMTP or Africa's Talking) to
+require an emailed 6-digit code before an account works. Set secrets in the Render dashboard, never in git:
 `ADMIN_EMAIL`, `ADMIN_PASSWORD`, `SMTP_HOST`, `SMTP_PORT`, `SMTP_USER`, `SMTP_PASSWORD`,
 `SMTP_FROM`, `GEMINI_API_KEY`, `PAYMENT_MOMO_NUMBER`.
 

@@ -107,6 +107,10 @@ if PRODUCTION and (len(ADMIN_PASSWORD) < 12 or ADMIN_PASSWORD == DEFAULT_ADMIN_P
     ADMIN_PASSWORD = ""  # admin sign-in stays disabled until a strong ADMIN_PASSWORD is set on the server
 LOGIN_MAX_FAILURES = 5
 LOGIN_LOCK_SECONDS = 15 * 60
+# Off by default: new accounts work straight away after an email-format check.
+# Set REQUIRE_EMAIL_VERIFICATION=true (with SMTP or SMS configured) to require a 6-digit code first.
+REQUIRE_EMAIL_VERIFICATION = os.environ.get("REQUIRE_EMAIL_VERIFICATION", "").strip().lower() in ("1", "true", "yes")
+EMAIL_PATTERN = re.compile(r"^[^@\s<>]+@[^@\s<>]+\.[^@\s<>]+$")
 PBKDF2_ITERATIONS = 200_000
 CODE_TTL_SECONDS = 600
 CODE_MAX_ATTEMPTS = 5
@@ -473,8 +477,8 @@ def confirm_verification_code(email, code, new_password=None):
     return True, "Password updated. You can now sign in with your new password." if new_password is not None else "Account verified."
 
 
-def register_user(email, password, phone):
-    """Create an unverified account. An unverified account can be registered again (e.g. typo in phone)."""
+def register_user(email, password, phone, verified=False):
+    """Create an account (unverified unless verified=True). An unverified account can be registered again (e.g. typo in phone)."""
     conn = get_db_connection()
     cursor = conn.cursor()
     row = cursor.execute("SELECT verified FROM users WHERE email = ?", (email,)).fetchone()
@@ -482,11 +486,14 @@ def register_user(email, password, phone):
         conn.close()
         return False
     if row:
-        cursor.execute("UPDATE users SET password = ?, phone = ? WHERE email = ?", (hash_password(password), phone, email))
+        cursor.execute(
+            "UPDATE users SET password = ?, phone = ?, verified = ? WHERE email = ?",
+            (hash_password(password), phone, int(verified), email),
+        )
     else:
         cursor.execute(
-            "INSERT INTO users (email, password, phone, verified) VALUES (?, ?, ?, 0)",
-            (email, hash_password(password), phone),
+            "INSERT INTO users (email, password, phone, verified) VALUES (?, ?, ?, ?)",
+            (email, hash_password(password), phone, int(verified)),
         )
     conn.commit()
     conn.close()
@@ -536,7 +543,7 @@ def authenticate(email, password):
         cursor.execute("UPDATE users SET password = ? WHERE email = ?", (hash_password(password), email))
         conn.commit()
     conn.close()
-    return "ok" if row[1] else "unverified"
+    return "ok" if row[1] or not REQUIRE_EMAIL_VERIFICATION else "unverified"
 
 
 def get_user_phone(email):
@@ -1740,8 +1747,8 @@ def render_password_reset_screen():
             entered = st.text_input("Email Address", placeholder="student@example.com").strip().lower()
             channel = st.radio("Send the code by", ["Email", "SMS"], horizontal=True)
             if st.form_submit_button("Send reset code"):
-                if not entered:
-                    st.error("Enter the email address of your account.")
+                if not EMAIL_PATTERN.match(entered):
+                    st.error("Enter a valid email address.")
                 elif entered == ADMIN_EMAIL:
                     st.error("The admin password cannot be reset here.")
                 else:
@@ -1779,6 +1786,33 @@ def render_password_reset_screen():
         send_reset_code(email, "sms")
     if cols[2].button("Back to sign in"):
         leave_password_reset()
+
+
+def render_simple_registration():
+    """Sign-up without a verification code: the email only has to look valid. The account works at once."""
+    with st.form("register_form"):
+        email = st.text_input("Email address", placeholder="student@example.com").strip().lower()
+        phone_raw = st.text_input("Phone number (optional, for Mobile Money)", placeholder="07XXXXXXXX or +2567XXXXXXXX")
+        cols = st.columns(2)
+        password = cols[0].text_input("Password (8+ characters)", type="password")
+        confirm = cols[1].text_input("Confirm password", type="password")
+        if st.form_submit_button("Create account", type="primary", width="stretch"):
+            phone = normalize_phone(phone_raw) if phone_raw.strip() else None
+            if not EMAIL_PATTERN.match(email):
+                st.error("Enter a valid email address, e.g. student@example.com.")
+            elif len(password) < 8:
+                st.error("Password must be at least 8 characters.")
+            elif password != confirm:
+                st.error("Passwords do not match.")
+            elif phone_raw.strip() and not phone:
+                st.error("Enter a valid phone number, e.g. 0772123456 or +256772123456.")
+            elif email == ADMIN_EMAIL or not register_user(email, password, phone, verified=True):
+                st.error("This email is already registered. Please sign in.")
+            else:
+                st.session_state.logged_in = True
+                st.session_state.current_user = email
+                st.session_state.flash = "Welcome to UNIPAST! Your account is ready."
+                st.rerun()
 
 
 def render_auth_screen():
@@ -1820,6 +1854,9 @@ def render_auth_screen():
                 st.rerun()
 
         with register_tab:
+            if not REQUIRE_EMAIL_VERIFICATION:
+                render_simple_registration()
+                return
             available = []
             if email_delivery_configured() or dev_mode():
                 available.append("Email")
@@ -1839,9 +1876,8 @@ def render_auth_screen():
                 channel = st.radio("Send my verification code by", available, horizontal=True)
                 if st.form_submit_button("Create account", type="primary", width="stretch"):
                     phone = normalize_phone(phone_raw) if phone_raw.strip() else None
-                    # No format check: the emailed verification code proves the address is real.
-                    if not email:
-                        st.error("Enter your email address.")
+                    if not EMAIL_PATTERN.match(email):
+                        st.error("Enter a valid email address, e.g. student@example.com.")
                     elif len(password) < 8:
                         st.error("Password must be at least 8 characters.")
                     elif password != confirm:
