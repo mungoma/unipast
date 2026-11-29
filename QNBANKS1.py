@@ -324,7 +324,10 @@ def mask_destination(destination):
 
 
 def email_delivery_configured():
-    return bool(os.environ.get("SMTP_HOST"))
+    """Email counts as set up only when the server and, if a login user is given, its password are both present."""
+    if not os.environ.get("SMTP_HOST"):
+        return False
+    return not os.environ.get("SMTP_USER") or bool(os.environ.get("SMTP_PASSWORD"))
 
 
 def sms_delivery_configured():
