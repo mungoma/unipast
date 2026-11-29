@@ -26,7 +26,7 @@ import time
 import urllib.error
 import urllib.request
 import zipfile
-from datetime import datetime
+from datetime import datetime, timedelta
 from email.message import EmailMessage
 from html import escape
 
@@ -281,6 +281,11 @@ def init_db():
         "CREATE TABLE IF NOT EXISTS papers (id INTEGER PRIMARY KEY AUTOINCREMENT, course_code TEXT NOT NULL, year TEXT NOT NULL, file_name TEXT NOT NULL)"
     )
     add_column_if_missing(cursor, "papers", "course_unit_id", "INTEGER")
+    add_column_if_missing(cursor, "papers", "uploaded_at", "TEXT")
+    cursor.execute(
+        "CREATE TABLE IF NOT EXISTS paper_views (id INTEGER PRIMARY KEY AUTOINCREMENT, paper_id INTEGER NOT NULL, email TEXT NOT NULL, university TEXT NOT NULL, college TEXT NOT NULL, viewed_at TEXT NOT NULL)"
+    )
+    cursor.execute("CREATE INDEX IF NOT EXISTS idx_paper_views_college ON paper_views(university, college)")
     cursor.execute(
         "CREATE TABLE IF NOT EXISTS downloads (id INTEGER PRIMARY KEY AUTOINCREMENT, email TEXT NOT NULL, university TEXT NOT NULL, college TEXT NOT NULL, school TEXT NOT NULL, course_code TEXT NOT NULL, course_name TEXT NOT NULL, amount INTEGER NOT NULL, payment_reference TEXT, phone TEXT, downloaded_at TEXT NOT NULL)"
     )
@@ -769,8 +774,8 @@ def add_course_unit(programme_id, code, name, credits, year_of_study, semester):
 def save_paper_metadata(course_code, year, file_name, course_unit_id):
     conn = get_db_connection()
     conn.execute(
-        "INSERT INTO papers (course_code, year, file_name, course_unit_id) VALUES (?, ?, ?, ?)",
-        (course_code, year, file_name, course_unit_id),
+        "INSERT INTO papers (course_code, year, file_name, course_unit_id, uploaded_at) VALUES (?, ?, ?, ?, ?)",
+        (course_code, year, file_name, course_unit_id, datetime.now().isoformat()),
     )
     conn.commit()
     conn.close()
@@ -1033,7 +1038,21 @@ def render_open_paper():
         render_protected_reader(paper)
 
 
-def open_paper(paper_id):
+def record_paper_view(paper_id, university, college):
+    """Log one student opening a paper (feeds 'Most accessed by college'). Admin reads are not counted."""
+    if is_admin() or not (university and college):
+        return
+    conn = get_db_connection()
+    conn.execute(
+        "INSERT INTO paper_views (paper_id, email, university, college, viewed_at) VALUES (?, ?, ?, ?, ?)",
+        (paper_id, st.session_state.current_user, university, college, datetime.now().isoformat()),
+    )
+    conn.commit()
+    conn.close()
+
+
+def open_paper(paper_id, university="", college=""):
+    record_paper_view(paper_id, university, college)
     st.session_state.open_paper_id = paper_id
 
 
@@ -1258,6 +1277,7 @@ def payment_dialog(pending):
                     pending["paper_id"],
                 )
                 st.session_state.pending_payment = None
+                record_paper_view(pending["paper_id"], pending["university"], pending["college"])
                 st.session_state.open_paper_id = pending["paper_id"]
                 st.session_state.flash = "Payment recorded — your paper is open. You can find it again in My Papers."
                 st.rerun()
@@ -1287,8 +1307,11 @@ def render_university_grid(universities, key_prefix):
                 )
 
 
-def render_course_unit_row(uni, college, school, programme, unit, papers, purchased, show_context=False):
+def render_course_unit_row(uni, college, school, programme, unit, papers, purchased, show_context=False,
+                           key_prefix="", only_paper_id=None, note=None):
     unit_papers = papers_for(unit, papers)
+    if only_paper_id is not None:
+        unit_papers = [paper for paper in unit_papers if paper["id"] == only_paper_id]
     with st.container(border=True):
         cols = st.columns([5, 2.3, 2], vertical_alignment="center")
         with cols[0]:
@@ -1299,10 +1322,12 @@ def render_course_unit_row(uni, college, school, programme, unit, papers, purcha
             )
             if show_context:
                 st.button(
-                    f"{uni['acronym']} · {programme['name']} →", key=f"ctx_{unit['id']}", type="tertiary",
+                    f"{uni['acronym']} · {programme['name']} →", key=f"ctx_{key_prefix}{unit['id']}", type="tertiary",
                     help="Open this course at this year of study", on_click=jump_to_course,
                     args=(uni, college, school, programme, unit["year"]),
                 )
+            if note:
+                st.caption(note)
         if not unit_papers:
             cols[1].caption("No papers yet")
             return
@@ -1314,14 +1339,17 @@ def render_course_unit_row(uni, college, school, programme, unit, papers, purcha
             else:
                 paper_id = st.selectbox(
                     "Exam year", list(years_by_id), format_func=lambda pid: f"📄 {years_by_id[pid]} paper",
-                    key=f"paper_choice_{unit['id']}", label_visibility="collapsed",
+                    key=f"paper_choice_{key_prefix}{unit['id']}", label_visibility="collapsed",
                 )
         with cols[2]:
             if is_admin() or paper_id in purchased:
-                st.button("📖 Read", key=f"open_{unit['id']}", type="primary", on_click=open_paper, args=(paper_id,), width="stretch")
+                st.button(
+                    "📖 Read", key=f"open_{key_prefix}{unit['id']}", type="primary", on_click=open_paper,
+                    args=(paper_id, uni["name"], college["name"]), width="stretch",
+                )
             else:
                 st.button(
-                    f"Pay {format_price(PAYMENT_AMOUNT)}", key=f"pay_{unit['id']}", width="stretch",
+                    f"Pay {format_price(PAYMENT_AMOUNT)}", key=f"pay_{key_prefix}{unit['id']}", width="stretch",
                     on_click=start_payment, args=({
                         "paper_id": paper_id,
                         "paper_year": years_by_id[paper_id],
@@ -1473,8 +1501,8 @@ def render_purchase_list(history, limit=None):
         if marker in seen:
             continue
         seen.add(marker)
-        rows.append((university, course_code, course_name, amount, reference, paid_at, paper_id))
-    for university, course_code, course_name, amount, reference, paid_at, paper_id in rows[:limit]:
+        rows.append((university, course_code, course_name, amount, reference, paid_at, paper_id, college))
+    for university, course_code, course_name, amount, reference, paid_at, paper_id, college in rows[:limit]:
         paper = get_paper(paper_id) if paper_id else None
         with st.container(border=True):
             cols = st.columns([5, 3, 2], vertical_alignment="center")
@@ -1482,7 +1510,10 @@ def render_purchase_list(history, limit=None):
             cols[0].markdown(f"**{title}**  \n<span class='up-muted'>{escape(university)}</span>", unsafe_allow_html=True)
             cols[1].caption(f"Paid {format_price(amount)} on {paid_at[:10]} · Ref {reference}")
             if paper and os.path.exists(paper["path"]):
-                cols[2].button("📖 Read", key=f"history_open_{paper_id}", type="primary", on_click=open_paper, args=(paper_id,), width="stretch")
+                cols[2].button(
+                    "📖 Read", key=f"history_open_{paper_id}", type="primary", on_click=open_paper,
+                    args=(paper_id, university, college), width="stretch",
+                )
             else:
                 cols[2].caption("File no longer available")
     return rows
@@ -1512,6 +1543,97 @@ def home_search_submitted():
         go_to(NAV_BROWSE)
 
 
+TRENDING_TOP_COLLEGES = 6
+TRENDING_PER_COLLEGE = 3
+NEW_PAPER_DAYS = 7
+
+
+def catalog_lookup():
+    """Map each course unit to its place in the catalog, by unit id and by (university, college, code)."""
+    by_unit, by_place = {}, {}
+    for uni in load_catalog():
+        for college, school, programme in all_programmes(uni):
+            for unit in programme["course_units"]:
+                place = (uni, college, school, programme, unit)
+                by_unit[unit["id"]] = place
+                by_place.setdefault((uni["name"], college["name"], unit["code"].replace(" ", "").upper()), place)
+    return by_unit, by_place
+
+
+def place_of_paper(paper, by_unit, by_place, university=None, college=None):
+    """Where a paper sits in the catalog: its linked unit, or (for code-only uploads) the unit in the given college."""
+    if paper["unit_id"] in by_unit:
+        return by_unit[paper["unit_id"]]
+    if university and college:
+        return by_place.get((university, college, paper["code"]))
+    return None
+
+
+def render_trending_by_college(papers, purchased, by_unit, by_place):
+    rows = db_rows(
+        """
+        SELECT university, college, paper_id, COUNT(*) AS reads, COUNT(DISTINCT email) AS readers
+        FROM paper_views GROUP BY university, college, paper_id
+        """
+    )
+    available = {paper["id"]: paper for paper in papers}
+    by_college = {}
+    for university, college, paper_id, reads, readers in rows:
+        if paper_id in available:
+            by_college.setdefault((university, college), []).append((reads, readers, paper_id))
+    st.markdown("#### 🔥 Most accessed papers by college")
+    if not by_college:
+        st.caption("No papers have been read yet — this fills up as students open papers.")
+        return
+    ranked = sorted(by_college, key=lambda place: -sum(item[0] for item in by_college[place]))
+    acronyms = {uni["name"]: uni["acronym"] for uni in load_catalog()}
+    labels = {f"{acronyms.get(university, university)} · {college}": (university, college) for university, college in ranked}
+    if st.session_state.get("trending_college") not in [None] + list(labels):
+        st.session_state.trending_college = None
+    choice_label = st.selectbox(
+        "College", [None] + list(labels), key="trending_college",
+        format_func=lambda label: "All colleges (busiest first)" if label is None else label,
+    )
+    choice = labels.get(choice_label)
+    places = [choice] if choice else ranked[:TRENDING_TOP_COLLEGES]
+    limit = 10 if choice else TRENDING_PER_COLLEGE
+    for university, college in places:
+        if not choice:
+            st.markdown(f"**{acronyms.get(university, university)} · {college}**")
+        for reads, readers, paper_id in sorted(by_college[(university, college)], reverse=True)[:limit]:
+            place = place_of_paper(available[paper_id], by_unit, by_place, university, college)
+            if not place:
+                continue
+            uni, col, school, programme, unit = place
+            render_course_unit_row(
+                uni, col, school, programme, unit, papers, purchased, show_context=True, key_prefix="hot_",
+                only_paper_id=paper_id,
+                note=f"👁 Read {reads} time{'s' if reads != 1 else ''} by {readers} student{'s' if readers != 1 else ''}",
+            )
+
+
+def render_new_this_week(papers, purchased, by_unit, by_place):
+    since = (datetime.now() - timedelta(days=NEW_PAPER_DAYS)).isoformat()
+    new_ids = [row[0] for row in db_rows("SELECT id FROM papers WHERE uploaded_at >= ? ORDER BY uploaded_at DESC", (since,))]
+    available = {paper["id"]: paper for paper in papers}
+    st.markdown("#### 🆕 New this week")
+    shown = 0
+    for paper_id in new_ids:
+        paper = available.get(paper_id)
+        place = place_of_paper(paper, by_unit, by_place) if paper else None
+        if not place:
+            continue
+        uploaded = db_rows("SELECT uploaded_at FROM papers WHERE id = ?", (paper_id,))[0][0]
+        uni, college, school, programme, unit = place
+        render_course_unit_row(
+            uni, college, school, programme, unit, papers, purchased, show_context=True, key_prefix="new_",
+            only_paper_id=paper_id, note=f"🆕 Added {datetime.fromisoformat(uploaded):%a %d %b} · {college['name']}",
+        )
+        shown += 1
+    if not shown:
+        st.caption(f"No new papers in the last {NEW_PAPER_DAYS} days. Check back soon.")
+
+
 def render_home(papers):
     catalog = load_catalog()
     programmes = [p for u in catalog for _, _, p in all_programmes(u)]
@@ -1528,6 +1650,11 @@ def render_home(papers):
     stats[1].metric("Schools / departments", f"{sum(len(c['schools']) for u in catalog for c in u['colleges']):,}")
     stats[2].metric("Course units", f"{sum(len(p['course_units']) for p in programmes):,}")
     stats[3].metric("Papers available", len(papers))
+
+    purchased = purchased_paper_ids(st.session_state.current_user)
+    by_unit, by_place = catalog_lookup()
+    render_new_this_week(papers, purchased, by_unit, by_place)
+    render_trending_by_college(papers, purchased, by_unit, by_place)
 
     st.markdown("#### How it works")
     steps = st.columns(3)
