@@ -356,7 +356,7 @@ PRODUCTION = os.environ.get("UNIPAST_ENV", "").strip().lower() == "production"
 # ADMIN_PASSWORD environment variable on the server replaces it.
 ADMIN_EMAIL = os.environ.get("ADMIN_EMAIL", "admin@muk.com").strip().lower()
 ADMIN_PASSWORD = os.environ.get("ADMIN_PASSWORD", "")
-ADMIN_PASSWORD_HASH = "pbkdf2_sha256$200000$f3b7299854005c6e4738f215e5892be5$83d6143935d6387282668a6c742c4d05bf808ff93eca952b0b0a70b10083d414"
+ADMIN_PASSWORD_HASH = "pbkdf2_sha256$200000$61590ddc90fa458964d012d9726c5a5c$3812058d4d8a56ad8d1587ec1ac8d0d179069d060bd5955e65796199fdec3428"
 LOGIN_MAX_FAILURES = 5
 LOGIN_LOCK_SECONDS = 15 * 60
 # Off by default: new accounts work straight away after an email-format check.
@@ -4262,6 +4262,39 @@ def get_university_name_from_slug(slug):
     return row[0] if row else "—"
 
 
+def get_programmes_for_college(college_id):
+    """Return list of (id, name) for all programmes belonging to schools in this college."""
+    if not college_id:
+        return []
+    conn = get_db_connection()
+    rows = conn.execute(
+        """SELECT p.id, p.name FROM programmes p
+           JOIN schools s ON s.id = p.school_id
+           WHERE s.college_id = ? ORDER BY p.name""",
+        (college_id,),
+    ).fetchall()
+    conn.close()
+    return [(r[0], r[1]) for r in rows]
+
+
+def get_course_units_for_programme(college_id, programme_name):
+    """Return (year, semester, code, name, credits) rows for a named programme in a college."""
+    if not college_id or not programme_name:
+        return []
+    conn = get_db_connection()
+    rows = conn.execute(
+        """SELECT cu.year_of_study, cu.semester, cu.code, cu.name, cu.credits
+           FROM course_units cu
+           JOIN programmes p ON p.id = cu.programme_id
+           JOIN schools s ON s.id = p.school_id
+           WHERE s.college_id = ? AND LOWER(p.name) = LOWER(?)
+           ORDER BY cu.year_of_study, cu.semester, cu.code""",
+        (college_id, programme_name),
+    ).fetchall()
+    conn.close()
+    return rows
+
+
 # ---------------------------------------------------------------------------
 # Recently viewed
 # ---------------------------------------------------------------------------
@@ -4442,8 +4475,8 @@ def render_student_dashboard():
 
     unread = unread_notification_count(email)
     notif_label = f"🔔 Notifications ({unread})" if unread else "🔔 Notifications"
-    tab_profile, tab_downloads, tab_bookmarks, tab_recent, tab_notif, tab_settings = st.tabs(
-        ["👤 Profile", "📥 Downloads", "🔖 Bookmarks", "🕐 Recent", notif_label, "⚙️ Settings"]
+    tab_profile, tab_programme, tab_downloads, tab_bookmarks, tab_recent, tab_notif, tab_settings = st.tabs(
+        ["👤 Profile", "📚 My Programme", "📥 Downloads", "🔖 Bookmarks", "🕐 Recent", notif_label, "⚙️ Settings"]
     )
 
     # ── Profile tab ──
@@ -4480,8 +4513,17 @@ def render_student_dashboard():
         st.markdown("#### Edit profile")
         with st.form("dashboard_profile_form"):
             new_name = st.text_input("Full name", value=profile.get("full_name") or "", placeholder="e.g. Aisha Nakato")
-            new_prog = st.text_input("Programme", value=profile.get("programme") or "",
-                                     placeholder="e.g. Bachelor of Science in Computer Science")
+            cur_prog = profile.get("programme") or ""
+            college_progs = get_programmes_for_college(profile.get("college_id"))
+            prog_names = [p[1] for p in college_progs]
+            if prog_names:
+                _opts = ["— select programme —"] + prog_names
+                _idx = (prog_names.index(cur_prog) + 1) if cur_prog in prog_names else 0
+                _sel = st.selectbox("Programme", _opts, index=_idx)
+                new_prog = "" if _sel.startswith("—") else _sel
+            else:
+                new_prog = st.text_input("Programme", value=cur_prog,
+                                         placeholder="e.g. Bachelor of Science in Computer Science")
             year_opts = ["—"] + [f"Year {y}" for y in range(1, 6)]
             cur_year  = f"Year {profile['year_of_study']}" if profile.get("year_of_study") else "—"
             new_year_label = st.selectbox("Year of study", year_opts,
@@ -4498,6 +4540,42 @@ def render_student_dashboard():
                                        local_phone(profile.get("phone") or "")):
             st.session_state.flash = "Details saved."
             st.rerun()
+
+    # ── My Programme tab ──
+    with tab_programme:
+        _college_id  = profile.get("college_id")
+        _prog_name   = profile.get("programme") or ""
+        _year_now    = profile.get("year_of_study")
+
+        if not _college_id or not _prog_name:
+            st.info("Go to the **Profile** tab, set your programme and year of study, then come back here.")
+        else:
+            _units = get_course_units_for_programme(_college_id, _prog_name)
+            if not _units:
+                st.info(
+                    f"No course units found for **{_prog_name}**. "
+                    "The catalogue for your programme may not have been loaded yet — contact support."
+                )
+            else:
+                st.markdown(f"### {_prog_name}")
+                st.caption(f"{len(_units)} course units")
+                # Group by year → semester
+                _by_year: dict = {}
+                for _yr, _sem, _code, _uname, _cr in _units:
+                    _by_year.setdefault(_yr, {}).setdefault(_sem, []).append((_code, _uname, _cr))
+
+                for _yr in sorted(_by_year):
+                    _highlight = (_yr == _year_now)
+                    _yr_label  = f"Year {_yr}" + (" ← your current year" if _highlight else "")
+                    with st.expander(_yr_label, expanded=_highlight):
+                        _sems = _by_year[_yr]
+                        _sem_cols = st.columns(len(_sems))
+                        for _col, _sem in zip(_sem_cols, sorted(_sems)):
+                            with _col:
+                                st.markdown(f"**Semester {_sem}**")
+                                for _code, _uname, _cr in _sems[_sem]:
+                                    _cr_txt = f" · {_cr} cr" if _cr else ""
+                                    st.markdown(f"- `{_code}` {_uname}{_cr_txt}")
 
     # ── Downloads tab ──
     with tab_downloads:
