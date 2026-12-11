@@ -5,7 +5,5 @@ services:
     plan: free
     dockerfilePath: ./Dockerfile
     envVars:
-      - key: ADMIN_PASSWORD
-        value: Admin@457
       - key: PORT
         value: 8501
