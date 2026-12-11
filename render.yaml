@@ -9,7 +9,3 @@ services:
         value: Admin@457
       - key: PORT
         value: 8501
-    disk:
-      name: unipast-data
-      mountPath: /app/data
-      sizeGB: 1
