@@ -19,6 +19,7 @@ import json
 import os
 import re
 import secrets
+import uuid
 import smtplib
 import sqlite3
 import tempfile
@@ -56,26 +57,275 @@ st.set_page_config(page_title="UNIPAST Past Papers Portal", page_icon="🎓", la
 st.markdown(
     """
 <style>
-  [data-testid="stHeader"] { border-top: 6px solid; border-image: linear-gradient(90deg, #111111 0 33.3%, #C00000 33.3% 66.6%, #009900 66.6% 100%) 1; }
+  /* ── CSS custom properties – overridden per-university by inject_brand_css() ── */
+  :root {
+    --up-primary:   #C00000;
+    --up-secondary: #2a0000;
+    --up-accent:    #009900;
+    --up-gold:      #FFC200;
+    --up-text:      #ffffff;
+    --up-dark:      #111111;
+  }
+
+  /* ── Streamlit chrome ── */
+  [data-testid="stHeader"] {
+    border-top: 6px solid;
+    border-image: linear-gradient(90deg,
+      var(--up-dark)      0 33.3%,
+      var(--up-primary)   33.3% 66.6%,
+      var(--up-accent)    66.6% 100%) 1;
+  }
   [data-testid="stMainBlockContainer"] { padding-top: 2.2rem; max-width: 1200px; }
-  [data-testid="stMain"] h1 { color: #C00000; }
-  [data-testid="stSidebar"] { border-right: 4px solid #C00000; }
-  .up-hero { background: linear-gradient(120deg, #111111 0%, #2a0000 55%, #C00000 100%); color: #fff;
-    border-radius: 14px; padding: 26px 30px; margin-bottom: 18px; }
-  .up-hero h1 { color: #fff !important; margin: 0 0 6px; font-size: 2rem; padding: 0; }
+  [data-testid="stMain"] h1 { color: var(--up-primary); }
+  [data-testid="stSidebar"] { border-right: 4px solid var(--up-primary); }
+
+  /* ── Hero banner ── */
+  .up-hero {
+    background: linear-gradient(120deg, var(--up-dark) 0%, var(--up-secondary) 55%, var(--up-primary) 100%);
+    color: var(--up-text);
+    border-radius: 16px;
+    padding: 26px 30px;
+    margin-bottom: 18px;
+  }
+  .up-hero h1 { color: var(--up-text) !important; margin: 0 0 6px; font-size: 2rem; padding: 0; }
   .up-hero p { margin: 0; opacity: .9; font-size: 1.02rem; }
   .up-hero.compact { padding: 16px 22px; }
   .up-hero.compact h1 { font-size: 1.45rem; }
+
+  /* ── University brand header bar ── */
+  .up-brand-bar {
+    display: flex;
+    align-items: center;
+    gap: 14px;
+    padding: 14px 22px;
+    border-radius: 16px;
+    margin-bottom: 16px;
+    background: linear-gradient(120deg, var(--up-dark) 0%, var(--up-secondary) 60%, var(--up-primary) 100%);
+    box-shadow: 0 4px 18px rgba(0,0,0,0.25);
+    animation: upFadeIn .4s ease;
+  }
+  .up-brand-logo {
+    font-size: 2.4rem;
+    line-height: 1;
+    filter: drop-shadow(0 2px 4px rgba(0,0,0,.4));
+  }
+  .up-brand-title { flex: 1; }
+  .up-brand-title .uni-name {
+    font-size: 1.25rem;
+    font-weight: 700;
+    color: var(--up-gold);
+    letter-spacing: .02em;
+    line-height: 1.2;
+  }
+  .up-brand-title .portal-name {
+    font-size: .82rem;
+    color: rgba(255,255,255,.75);
+    letter-spacing: .08em;
+    text-transform: uppercase;
+  }
+  .up-brand-badge {
+    background: rgba(255,255,255,.12);
+    border: 1px solid rgba(255,255,255,.25);
+    border-radius: 8px;
+    padding: 4px 10px;
+    font-size: .78rem;
+    font-weight: 700;
+    color: var(--up-gold);
+    letter-spacing: .06em;
+  }
+
+  /* ── Modern cards ── */
+  [data-testid="stVerticalBlockBorderWrapper"] > div {
+    border-radius: 14px !important;
+    transition: transform .18s ease, box-shadow .18s ease;
+  }
+  [data-testid="stVerticalBlockBorderWrapper"] > div:hover {
+    transform: translateY(-3px);
+    box-shadow: 0 8px 24px rgba(0,0,0,.18) !important;
+  }
+
+  /* ── Typography helpers ── */
   .up-crumbs { color: #555; font-size: .9rem; margin: 2px 0 10px; }
-  .up-crumbs b { color: #C00000; }
-  .up-step { font-size: 1.9rem; font-weight: 700; color: #C00000; line-height: 1; }
+  .up-crumbs b { color: var(--up-primary); }
+  .up-step { font-size: 1.9rem; font-weight: 700; color: var(--up-primary); line-height: 1; }
   .up-muted { color: #666; font-size: .88rem; }
   .up-code { font-family: ui-monospace, monospace; font-weight: 700; color: #007A00; }
   .up-user { background: #262626; border-radius: 10px; padding: 10px 12px; margin-bottom: 6px; font-size: .88rem; word-break: break-all; }
+
+  /* ── Fade-in animation ── */
+  @keyframes upFadeIn { from { opacity: 0; transform: translateY(-8px); } to { opacity: 1; transform: none; } }
+
+  /* ── Dark mode ── */
+  @media (prefers-color-scheme: dark) {
+    .up-crumbs { color: #aaa; }
+    .up-muted { color: #999; }
+    .up-user { background: #1a1a1a; }
+    [data-testid="stMain"] h1 { color: var(--up-gold, var(--up-primary)); }
+    [data-testid="stSidebar"] { border-right-color: var(--up-primary); }
+  }
 </style>
 """,
     unsafe_allow_html=True,
 )
+
+# ── University brand definitions ─────────────────────────────────────────────
+UNIVERSITY_BRANDS = {
+    "makerere-university": {
+        "primary": "#800000", "secondary": "#4a0000", "accent": "#1a7a1a",
+        "gold": "#FFC200", "text": "#ffffff", "dark": "#1a0000",
+        "logo": "🎓", "display_name": "Makerere University", "acronym": "MAK",
+    },
+    "makerere-university-business-school": {
+        "primary": "#003580", "secondary": "#001f4d", "accent": "#c8a800",
+        "gold": "#FFD700", "text": "#ffffff", "dark": "#001030",
+        "logo": "🏛️", "display_name": "Makerere University Business School", "acronym": "MUBS",
+    },
+    "kyambogo-university": {
+        "primary": "#0057A8", "secondary": "#003070", "accent": "#FF6600",
+        "gold": "#FFB300", "text": "#ffffff", "dark": "#001a40",
+        "logo": "🏫", "display_name": "Kyambogo University", "acronym": "KYU",
+    },
+    "mbarara-university-of-science-and-technology": {
+        "primary": "#006633", "secondary": "#003d1f", "accent": "#cc9900",
+        "gold": "#FFD700", "text": "#ffffff", "dark": "#001a0d",
+        "logo": "🔬", "display_name": "Mbarara University of Science and Technology", "acronym": "MUST",
+    },
+    "gulu-university": {
+        "primary": "#004F9F", "secondary": "#002d5c", "accent": "#FF9900",
+        "gold": "#FFB300", "text": "#ffffff", "dark": "#001530",
+        "logo": "🌍", "display_name": "Gulu University", "acronym": "GU",
+    },
+    "busitema-university": {
+        "primary": "#006B3C", "secondary": "#003d22", "accent": "#FFC107",
+        "gold": "#FFD700", "text": "#ffffff", "dark": "#001a0f",
+        "logo": "⚙️", "display_name": "Busitema University", "acronym": "BU",
+    },
+    "islamic-university-in-uganda": {
+        "primary": "#006400", "secondary": "#003800", "accent": "#DAA520",
+        "gold": "#DAA520", "text": "#ffffff", "dark": "#001500",
+        "logo": "☪️", "display_name": "Islamic University in Uganda", "acronym": "IUIU",
+    },
+    "kampala-international-university": {
+        "primary": "#003399", "secondary": "#001a66", "accent": "#FF6600",
+        "gold": "#FFD700", "text": "#ffffff", "dark": "#00103d",
+        "logo": "🌐", "display_name": "Kampala International University", "acronym": "KIU",
+    },
+    "uganda-christian-university": {
+        "primary": "#660000", "secondary": "#3d0000", "accent": "#336699",
+        "gold": "#FFD700", "text": "#ffffff", "dark": "#1a0000",
+        "logo": "✝️", "display_name": "Uganda Christian University", "acronym": "UCU",
+    },
+    "uganda-martyrs-university": {
+        "primary": "#990000", "secondary": "#5c0000", "accent": "#336699",
+        "gold": "#FFD700", "text": "#ffffff", "dark": "#1a0000",
+        "logo": "⛪", "display_name": "Uganda Martyrs University", "acronym": "UMU",
+    },
+    "uganda-technology-and-management-university": {
+        "primary": "#003366", "secondary": "#001a33", "accent": "#FF6600",
+        "gold": "#FFB300", "text": "#ffffff", "dark": "#00101f",
+        "logo": "💡", "display_name": "Uganda Technology and Management University", "acronym": "UTAMU",
+    },
+    "nkumba-university": {
+        "primary": "#004080", "secondary": "#002040", "accent": "#CC0000",
+        "gold": "#FFD700", "text": "#ffffff", "dark": "#001020",
+        "logo": "📚", "display_name": "Nkumba University", "acronym": "NU",
+    },
+    "victoria-university": {
+        "primary": "#003399", "secondary": "#001a66", "accent": "#CC0000",
+        "gold": "#FFD700", "text": "#ffffff", "dark": "#00103d",
+        "logo": "👑", "display_name": "Victoria University", "acronym": "VU",
+    },
+    "st-lawrence-university": {
+        "primary": "#990033", "secondary": "#5c001f", "accent": "#006633",
+        "gold": "#FFD700", "text": "#ffffff", "dark": "#1a0010",
+        "logo": "⚜️", "display_name": "St. Lawrence University", "acronym": "SLU",
+    },
+    "uganda-pentecostal-university": {
+        "primary": "#CC0000", "secondary": "#7a0000", "accent": "#003399",
+        "gold": "#FFD700", "text": "#ffffff", "dark": "#1a0000",
+        "logo": "🕊️", "display_name": "Uganda Pentecostal University", "acronym": "UPU",
+    },
+    "bishop-stuart-university": {
+        "primary": "#004080", "secondary": "#001f40", "accent": "#FF9900",
+        "gold": "#FFB300", "text": "#ffffff", "dark": "#001020",
+        "logo": "⚓", "display_name": "Bishop Stuart University", "acronym": "BSU",
+    },
+    "kabale-university": {
+        "primary": "#006633", "secondary": "#003d1f", "accent": "#CC3300",
+        "gold": "#FFD700", "text": "#ffffff", "dark": "#001a0d",
+        "logo": "🏔️", "display_name": "Kabale University", "acronym": "KAB",
+    },
+    "muteesa-i-royal-university": {
+        "primary": "#660066", "secondary": "#3d003d", "accent": "#CC9900",
+        "gold": "#DAA520", "text": "#ffffff", "dark": "#1a001a",
+        "logo": "👑", "display_name": "Muteesa I Royal University", "acronym": "MRU",
+    },
+    "kampala-university": {
+        "primary": "#003399", "secondary": "#001f66", "accent": "#FF6600",
+        "gold": "#FFD700", "text": "#ffffff", "dark": "#00103d",
+        "logo": "🏢", "display_name": "Kampala University", "acronym": "KU",
+    },
+    "bugema-university": {
+        "primary": "#006633", "secondary": "#003d1f", "accent": "#0033CC",
+        "gold": "#FFD700", "text": "#ffffff", "dark": "#001a0d",
+        "logo": "🌿", "display_name": "Bugema University", "acronym": "BUGEMA",
+    },
+    "lira-university": {
+        "primary": "#003399", "secondary": "#001a66", "accent": "#FF9900",
+        "gold": "#FFB300", "text": "#ffffff", "dark": "#00103d",
+        "logo": "🌾", "display_name": "Lira University", "acronym": "LU",
+    },
+    "uganda-management-institute": {
+        "primary": "#003366", "secondary": "#001a33", "accent": "#996600",
+        "gold": "#DAA520", "text": "#ffffff", "dark": "#00101f",
+        "logo": "📊", "display_name": "Uganda Management Institute", "acronym": "UMI",
+    },
+}
+_DEFAULT_BRAND = {
+    "primary": "#C00000", "secondary": "#2a0000", "accent": "#009900",
+    "gold": "#FFC200", "text": "#ffffff", "dark": "#111111",
+    "logo": "🎓", "display_name": "UNIPAST", "acronym": "UP",
+}
+
+def get_brand(university_slug: str | None) -> dict:
+    """Return the brand dict for a university slug, or the UNIPAST default."""
+    if university_slug:
+        return UNIVERSITY_BRANDS.get(university_slug, _DEFAULT_BRAND)
+    return _DEFAULT_BRAND
+
+
+def inject_brand_css(brand: dict):
+    """Push per-university CSS custom-property overrides into the page."""
+    st.markdown(
+        f"""<style>:root {{
+  --up-primary:   {brand['primary']};
+  --up-secondary: {brand['secondary']};
+  --up-accent:    {brand['accent']};
+  --up-gold:      {brand['gold']};
+  --up-text:      {brand['text']};
+  --up-dark:      {brand['dark']};
+}}</style>""",
+        unsafe_allow_html=True,
+    )
+
+
+def render_brand_header(uni_slug: str, uni_name: str | None = None, acronym: str | None = None):
+    """Render the branded university header bar with logo, name, and 'Past Papers Portal'."""
+    brand = get_brand(uni_slug)
+    name = uni_name or brand["display_name"]
+    acr  = acronym or brand["acronym"]
+    inject_brand_css(brand)
+    st.markdown(
+        f"""<div class="up-brand-bar">
+  <div class="up-brand-logo">{brand['logo']}</div>
+  <div class="up-brand-title">
+    <div class="uni-name">{escape(name)}</div>
+    <div class="portal-name">Past Papers Portal</div>
+  </div>
+  <div class="up-brand-badge">{escape(acr)}</div>
+</div>""",
+        unsafe_allow_html=True,
+    )
 
 def load_env_file(path=".env"):
     """Read KEY=VALUE lines from .env so SMTP / SMS credentials stay out of the code."""
@@ -98,7 +348,7 @@ UPLOAD_DIR = os.environ.get("UNIPAST_UPLOAD_DIR", "uploaded_papers")
 if not os.path.exists(UPLOAD_DIR):
     os.makedirs(UPLOAD_DIR)
 
-PAYMENT_AMOUNT = 200
+PRICE_PER_PAGE = 200   # UGX per page
 # UNIPAST_ENV=production (set in the Dockerfile) turns off everything meant only for local testing:
 # verification codes are never shown on screen and the built-in admin password is refused.
 PRODUCTION = os.environ.get("UNIPAST_ENV", "").strip().lower() == "production"
@@ -106,7 +356,7 @@ PRODUCTION = os.environ.get("UNIPAST_ENV", "").strip().lower() == "production"
 # ADMIN_PASSWORD environment variable on the server replaces it.
 ADMIN_EMAIL = os.environ.get("ADMIN_EMAIL", "admin@muk.com").strip().lower()
 ADMIN_PASSWORD = os.environ.get("ADMIN_PASSWORD", "")
-ADMIN_PASSWORD_HASH = "pbkdf2_sha256$200000$9f605c4764071a427c884f76c00d1228$5c2c6138482ff45fc780b65ec8991eb9683c9c1095727de73e6c8824f35b682b"
+ADMIN_PASSWORD_HASH = "pbkdf2_sha256$200000$f3b7299854005c6e4738f215e5892be5$83d6143935d6387282668a6c742c4d05bf808ff93eca952b0b0a70b10083d414"
 LOGIN_MAX_FAILURES = 5
 LOGIN_LOCK_SECONDS = 15 * 60
 # Off by default: new accounts work straight away after an email-format check.
@@ -167,92 +417,169 @@ def add_column_if_missing(cursor, table, column, definition):
     return True
 
 
-def reseed_catalog(cursor):
-    """Rebuild the university catalog from lib/UNIVERSITIES QNBANK.py.
-
-    Users, papers and payments are kept; papers already linked to a course unit are re-linked by
-    (university, course unit code). Items added through the admin page are replaced, so make
-    permanent changes in lib/UNIVERSITIES QNBANK.py and bump its CATALOG_VERSION.
-
-    That file has no programme level (University -> College/Faculty -> School/Department -> course units),
-    so each school gets one programme with the school's name that holds its course units.
-    """
-    paper_links = []
-    if table_exists(cursor, "programmes"):
-        paper_links = cursor.execute(
-            """
-            SELECT papers.id, universities.slug, course_units.code
-            FROM papers
-            JOIN course_units ON course_units.id = papers.course_unit_id
-            JOIN programmes ON programmes.id = course_units.programme_id
-            JOIN schools ON schools.id = programmes.school_id
-            JOIN colleges ON colleges.id = schools.college_id
-            JOIN universities ON universities.id = colleges.university_id
-            """
-        ).fetchall()
-
-    for table in ("course_units", "programmes", "schools", "colleges", "universities"):
-        cursor.execute(f"DROP TABLE IF EXISTS {table}")
+def _ensure_catalog_schema(cursor):
+    """Create catalog tables if they don't already exist. Never drops or truncates."""
     cursor.execute(
-        "CREATE TABLE universities (id INTEGER PRIMARY KEY AUTOINCREMENT, slug TEXT UNIQUE NOT NULL, name TEXT NOT NULL, acronym TEXT, location TEXT, description TEXT)"
+        "CREATE TABLE IF NOT EXISTS universities (id INTEGER PRIMARY KEY AUTOINCREMENT, slug TEXT UNIQUE NOT NULL, name TEXT NOT NULL, acronym TEXT, location TEXT, description TEXT)"
     )
     cursor.execute(
-        "CREATE TABLE colleges (id INTEGER PRIMARY KEY AUTOINCREMENT, university_id INTEGER NOT NULL, name TEXT NOT NULL, FOREIGN KEY(university_id) REFERENCES universities(id))"
+        "CREATE TABLE IF NOT EXISTS colleges (id INTEGER PRIMARY KEY AUTOINCREMENT, university_id INTEGER NOT NULL, name TEXT NOT NULL, FOREIGN KEY(university_id) REFERENCES universities(id))"
     )
     cursor.execute(
-        "CREATE TABLE schools (id INTEGER PRIMARY KEY AUTOINCREMENT, college_id INTEGER NOT NULL, name TEXT NOT NULL, FOREIGN KEY(college_id) REFERENCES colleges(id))"
+        "CREATE TABLE IF NOT EXISTS schools (id INTEGER PRIMARY KEY AUTOINCREMENT, college_id INTEGER NOT NULL, name TEXT NOT NULL, FOREIGN KEY(college_id) REFERENCES colleges(id))"
     )
     cursor.execute(
-        "CREATE TABLE programmes (id INTEGER PRIMARY KEY AUTOINCREMENT, school_id INTEGER NOT NULL, name TEXT NOT NULL, duration_years INTEGER NOT NULL, FOREIGN KEY(school_id) REFERENCES schools(id))"
+        "CREATE TABLE IF NOT EXISTS programmes (id INTEGER PRIMARY KEY AUTOINCREMENT, school_id INTEGER NOT NULL, name TEXT NOT NULL, duration_years INTEGER NOT NULL, FOREIGN KEY(school_id) REFERENCES schools(id))"
     )
     cursor.execute(
-        "CREATE TABLE course_units (id INTEGER PRIMARY KEY AUTOINCREMENT, programme_id INTEGER NOT NULL, code TEXT NOT NULL, name TEXT NOT NULL, credits INTEGER, year_of_study INTEGER NOT NULL, semester INTEGER NOT NULL, FOREIGN KEY(programme_id) REFERENCES programmes(id))"
+        "CREATE TABLE IF NOT EXISTS course_units (id INTEGER PRIMARY KEY AUTOINCREMENT, programme_id INTEGER NOT NULL, code TEXT NOT NULL, name TEXT NOT NULL, credits INTEGER, year_of_study INTEGER NOT NULL, semester INTEGER NOT NULL, FOREIGN KEY(programme_id) REFERENCES programmes(id))"
     )
     cursor.execute("CREATE INDEX IF NOT EXISTS idx_course_units_programme ON course_units(programme_id)")
+    # Composite indexes to speed up the merge SELECT-then-INSERT/UPDATE lookups.
+    cursor.execute("CREATE INDEX IF NOT EXISTS idx_colleges_uni_name   ON colleges(university_id, name)")
+    cursor.execute("CREATE INDEX IF NOT EXISTS idx_schools_col_name    ON schools(college_id, name)")
+    cursor.execute("CREATE INDEX IF NOT EXISTS idx_programmes_sch_name ON programmes(school_id, name)")
+
+
+def _relink_papers(cursor):
+    """Re-link papers to course units after a schema rebuild, by (university slug, course code)."""
+    paper_links = cursor.execute(
+        """SELECT papers.id, universities.slug, course_units.code
+           FROM papers
+           JOIN course_units  ON course_units.id  = papers.course_unit_id
+           JOIN programmes    ON programmes.id     = course_units.programme_id
+           JOIN schools       ON schools.id        = programmes.school_id
+           JOIN colleges      ON colleges.id       = schools.college_id
+           JOIN universities  ON universities.id   = colleges.university_id"""
+    ).fetchall() if table_exists(cursor, "programmes") else []
+
     cursor.execute("UPDATE papers SET course_unit_id = NULL")
-
-    for university in CATALOG_SOURCE.build_catalog():
-        cursor.execute(
-            "INSERT INTO universities (slug, name, acronym, location, description) VALUES (?, ?, ?, ?, ?)",
-            (university["slug"], university["name"], university["acronym"], university["location"], university["description"]),
-        )
-        uni_id = cursor.lastrowid
-        for college in university["colleges"]:
-            cursor.execute("INSERT INTO colleges (university_id, name) VALUES (?, ?)", (uni_id, college["name"]))
-            college_id = cursor.lastrowid
-            for school in college["schools"]:
-                cursor.execute("INSERT INTO schools (college_id, name) VALUES (?, ?)", (college_id, school["name"]))
-                school_id = cursor.lastrowid
-                programmes = list(school.get("programmes", []))
-                if school["units"] or not programmes:
-                    # Units listed straight under the school form a programme named after the school.
-                    programmes.insert(0, {"name": school["name"], "units": school["units"]})
-                for programme in programmes:
-                    units = programme["units"]
-                    cursor.execute(
-                        "INSERT INTO programmes (school_id, name, duration_years) VALUES (?, ?, ?)",
-                        (school_id, programme["name"], max([unit["year"] for unit in units], default=1)),
-                    )
-                    programme_id = cursor.lastrowid
-                    cursor.executemany(
-                        "INSERT INTO course_units (programme_id, code, name, credits, year_of_study, semester) VALUES (?, ?, ?, ?, ?, ?)",
-                        [(programme_id, u["code"], u["title"], u["credits"], u["year"], u["semester"]) for u in units],
-                    )
-
     for paper_id, slug, code in paper_links:
         row = cursor.execute(
-            """
-            SELECT course_units.id FROM course_units
-            JOIN programmes ON programmes.id = course_units.programme_id
-            JOIN schools ON schools.id = programmes.school_id
-            JOIN colleges ON colleges.id = schools.college_id
-            JOIN universities ON universities.id = colleges.university_id
-            WHERE universities.slug = ? AND REPLACE(UPPER(course_units.code), ' ', '') = REPLACE(UPPER(?), ' ', '')
-            """,
+            """SELECT course_units.id FROM course_units
+               JOIN programmes ON programmes.id = course_units.programme_id
+               JOIN schools    ON schools.id    = programmes.school_id
+               JOIN colleges   ON colleges.id   = schools.college_id
+               JOIN universities ON universities.id = colleges.university_id
+               WHERE universities.slug = ?
+                 AND REPLACE(UPPER(course_units.code),' ','') = REPLACE(UPPER(?), ' ', '')""",
             (slug, code),
         ).fetchone()
         if row:
             cursor.execute("UPDATE papers SET course_unit_id = ? WHERE id = ?", (row[0], paper_id))
+
+
+def reseed_catalog(cursor):
+    """Full DROP + rebuild from source. Only called on empty DB (first run)."""
+    for table in ("course_units", "programmes", "schools", "colleges", "universities"):
+        cursor.execute(f"DROP TABLE IF EXISTS {table}")
+    _ensure_catalog_schema(cursor)
+    merge_catalog_from_source(cursor, source=CATALOG_SOURCE.build_catalog())
+
+
+def merge_catalog_from_source(cursor, source=None):
+    """Merge source catalog into the DB without deleting admin-added entries.
+
+    Uses SELECT-then-INSERT/UPDATE so it works on any SQLite version and
+    does not require pre-existing unique indexes.
+
+    Returns a dict of counts of newly inserted rows at each level.
+    """
+    _ensure_catalog_schema(cursor)
+    if source is None:
+        source = CATALOG_SOURCE.build_catalog()
+
+    new_unis = new_cols = new_schs = new_progs = new_units = 0
+
+    for university in source:
+        row = cursor.execute("SELECT id FROM universities WHERE slug=?", (university["slug"],)).fetchone()
+        if row:
+            cursor.execute(
+                "UPDATE universities SET name=?,acronym=?,location=?,description=? WHERE id=?",
+                (university["name"], university["acronym"], university["location"],
+                 university["description"], row[0]),
+            )
+            uni_id = row[0]
+        else:
+            cursor.execute(
+                "INSERT INTO universities (slug,name,acronym,location,description) VALUES (?,?,?,?,?)",
+                (university["slug"], university["name"], university["acronym"],
+                 university["location"], university["description"]),
+            )
+            uni_id = cursor.lastrowid
+            new_unis += 1
+
+        for college in university["colleges"]:
+            row = cursor.execute(
+                "SELECT id FROM colleges WHERE university_id=? AND name=?", (uni_id, college["name"])
+            ).fetchone()
+            if row:
+                col_id = row[0]
+            else:
+                cursor.execute("INSERT INTO colleges (university_id,name) VALUES (?,?)",
+                               (uni_id, college["name"]))
+                col_id = cursor.lastrowid
+                new_cols += 1
+
+            for school in college["schools"]:
+                row = cursor.execute(
+                    "SELECT id FROM schools WHERE college_id=? AND name=?", (col_id, school["name"])
+                ).fetchone()
+                if row:
+                    sch_id = row[0]
+                else:
+                    cursor.execute("INSERT INTO schools (college_id,name) VALUES (?,?)",
+                                   (col_id, school["name"]))
+                    sch_id = cursor.lastrowid
+                    new_schs += 1
+
+                programmes = list(school.get("programmes", []))
+                if school["units"] or not programmes:
+                    programmes.insert(0, {"name": school["name"], "units": school["units"]})
+
+                for programme in programmes:
+                    units = programme["units"]
+                    dur   = max([u["year"] for u in units], default=1)
+                    row = cursor.execute(
+                        "SELECT id FROM programmes WHERE school_id=? AND name=?",
+                        (sch_id, programme["name"]),
+                    ).fetchone()
+                    if row:
+                        cursor.execute(
+                            "UPDATE programmes SET duration_years=? WHERE id=?", (dur, row[0])
+                        )
+                        prog_id = row[0]
+                    else:
+                        cursor.execute(
+                            "INSERT INTO programmes (school_id,name,duration_years) VALUES (?,?,?)",
+                            (sch_id, programme["name"], dur),
+                        )
+                        prog_id = cursor.lastrowid
+                        new_progs += 1
+
+                    for u in units:
+                        norm = u["code"].replace(" ", "").upper()
+                        row = cursor.execute(
+                            "SELECT id FROM course_units WHERE programme_id=?"
+                            " AND REPLACE(UPPER(code),' ','')=?",
+                            (prog_id, norm),
+                        ).fetchone()
+                        if row:
+                            cursor.execute(
+                                "UPDATE course_units SET name=?,credits=?,year_of_study=?,semester=? WHERE id=?",
+                                (u["title"], u["credits"], u["year"], u["semester"], row[0]),
+                            )
+                        else:
+                            cursor.execute(
+                                "INSERT INTO course_units (programme_id,code,name,credits,year_of_study,semester)"
+                                " VALUES (?,?,?,?,?,?)",
+                                (prog_id, u["code"], u["title"], u["credits"], u["year"], u["semester"]),
+                            )
+                            new_units += 1
+
+    _relink_papers(cursor)
+    return {"universities": new_unis, "colleges": new_cols, "schools": new_schs,
+            "programmes": new_progs, "course_units": new_units}
 
 
 def init_db():
@@ -262,6 +589,15 @@ def init_db():
     add_column_if_missing(cursor, "users", "phone", "TEXT")
     add_column_if_missing(cursor, "users", "student_number", "TEXT")
     cursor.execute("CREATE UNIQUE INDEX IF NOT EXISTS idx_users_student_number ON users(student_number) WHERE student_number IS NOT NULL")
+    add_column_if_missing(cursor, "users", "university_slug", "TEXT")
+    add_column_if_missing(cursor, "users", "college_id", "INTEGER")
+    add_column_if_missing(cursor, "users", "full_name", "TEXT")
+    add_column_if_missing(cursor, "users", "programme", "TEXT")
+    add_column_if_missing(cursor, "users", "year_of_study", "INTEGER")
+    add_column_if_missing(cursor, "users", "registered_at", "TEXT")
+    cursor.execute(
+        "CREATE TABLE IF NOT EXISTS bookmarks (id INTEGER PRIMARY KEY AUTOINCREMENT, email TEXT NOT NULL, paper_id INTEGER NOT NULL, bookmarked_at TEXT NOT NULL, UNIQUE(email, paper_id))"
+    )
     try:
         cursor.execute("CREATE UNIQUE INDEX IF NOT EXISTS idx_users_phone ON users(phone) WHERE phone IS NOT NULL")
     except sqlite3.IntegrityError:
@@ -282,6 +618,10 @@ def init_db():
     )
     add_column_if_missing(cursor, "papers", "course_unit_id", "INTEGER")
     add_column_if_missing(cursor, "papers", "uploaded_at", "TEXT")
+    add_column_if_missing(cursor, "papers", "page_count", "INTEGER")
+    add_column_if_missing(cursor, "papers", "file_size_kb", "REAL")
+    add_column_if_missing(cursor, "papers", "pdf_title", "TEXT")
+    add_column_if_missing(cursor, "papers", "pdf_date", "TEXT")
     cursor.execute(
         "CREATE TABLE IF NOT EXISTS paper_views (id INTEGER PRIMARY KEY AUTOINCREMENT, paper_id INTEGER NOT NULL, email TEXT NOT NULL, university TEXT NOT NULL, college TEXT NOT NULL, viewed_at TEXT NOT NULL)"
     )
@@ -290,11 +630,39 @@ def init_db():
         "CREATE TABLE IF NOT EXISTS downloads (id INTEGER PRIMARY KEY AUTOINCREMENT, email TEXT NOT NULL, university TEXT NOT NULL, college TEXT NOT NULL, school TEXT NOT NULL, course_code TEXT NOT NULL, course_name TEXT NOT NULL, amount INTEGER NOT NULL, payment_reference TEXT, phone TEXT, downloaded_at TEXT NOT NULL)"
     )
     add_column_if_missing(cursor, "downloads", "paper_id", "INTEGER")
+    # Role-based access
+    add_column_if_missing(cursor, "users", "role", "TEXT NOT NULL DEFAULT 'student'")
+    # Recently viewed (upsert-friendly: one row per student per paper)
+    cursor.execute(
+        "CREATE TABLE IF NOT EXISTS recently_viewed"
+        " (email TEXT NOT NULL, paper_id INTEGER NOT NULL, viewed_at TEXT NOT NULL,"
+        "  PRIMARY KEY (email, paper_id))"
+    )
+    # Notifications (to_email NULL = broadcast to all students)
+    cursor.execute(
+        "CREATE TABLE IF NOT EXISTS notifications"
+        " (id INTEGER PRIMARY KEY AUTOINCREMENT, to_email TEXT,"
+        "  title TEXT NOT NULL, body TEXT NOT NULL,"
+        "  is_read INTEGER NOT NULL DEFAULT 0, created_at TEXT NOT NULL)"
+    )
+    # Audit / activity log
+    cursor.execute(
+        "CREATE TABLE IF NOT EXISTS audit_logs"
+        " (id INTEGER PRIMARY KEY AUTOINCREMENT, actor TEXT NOT NULL,"
+        "  action TEXT NOT NULL, detail TEXT, created_at TEXT NOT NULL)"
+    )
     cursor.execute("CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT NOT NULL)")
-    version = cursor.execute("SELECT value FROM meta WHERE key = 'catalog_version'").fetchone()
-    if not version or int(version[0]) != CATALOG_VERSION:
-        reseed_catalog(cursor)
-        cursor.execute("INSERT OR REPLACE INTO meta (key, value) VALUES ('catalog_version', ?)", (str(CATALOG_VERSION),))
+    # Ensure catalog schema exists (non-destructive); then seed only on empty DB (first run).
+    _ensure_catalog_schema(cursor)
+    uni_count = cursor.execute("SELECT COUNT(*) FROM universities").fetchone()[0]
+    if uni_count == 0:
+        # First run: load initial data from source file, record the version.
+        merge_catalog_from_source(cursor)
+        cursor.execute(
+            "INSERT OR REPLACE INTO meta (key, value) VALUES ('catalog_version', ?)",
+            (str(CATALOG_VERSION),),
+        )
+    # If DB already has data, never auto-wipe it — admin uses "Sync from source" in the Catalog tab.
     conn.commit()
     conn.close()
 
@@ -569,8 +937,15 @@ def get_student_number(email):
     conn.close()
     return row[0] if row else None
 
+def get_user_college(email):
+    """Return (university_slug, college_id) for this student, or (None, None) if not set."""
+    conn = get_db_connection()
+    row = conn.execute("SELECT university_slug, college_id FROM users WHERE email = ?", (email,)).fetchone()
+    conn.close()
+    return (row[0], row[1]) if row else (None, None)
 
-def register_user(email, password, phone, verified=False, student_number=None):
+
+def register_user(email, password, phone, verified=False, student_number=None, university_slug=None, college_id=None):
     """Create an account (unverified unless verified=True). An unverified account can be registered again (e.g. typo in phone)."""
     conn = get_db_connection()
     cursor = conn.cursor()
@@ -580,13 +955,14 @@ def register_user(email, password, phone, verified=False, student_number=None):
         return False
     if row:
         cursor.execute(
-            "UPDATE users SET password = ?, phone = ?, verified = ?, student_number = ? WHERE email = ?",
-            (hash_password(password), phone, int(verified), student_number, email),
+            "UPDATE users SET password = ?, phone = ?, verified = ?, student_number = ?, university_slug = ?, college_id = ? WHERE email = ?",
+            (hash_password(password), phone, int(verified), student_number, university_slug, college_id, email),
         )
     else:
         cursor.execute(
-            "INSERT INTO users (email, password, phone, verified, student_number) VALUES (?, ?, ?, ?, ?)",
-            (email, hash_password(password), phone, int(verified), student_number),
+            "INSERT INTO users (email, password, phone, verified, student_number, university_slug, college_id, registered_at)"
+            " VALUES (?, ?, ?, ?, ?, ?, ?, datetime('now'))",
+            (email, hash_password(password), phone, int(verified), student_number, university_slug, college_id),
         )
     conn.commit()
     conn.close()
@@ -767,18 +1143,138 @@ def add_course_unit(programme_id, code, name, credits, year_of_study, semester):
     )
 
 
+
+# ---------------------------------------------------------------------------
+# Catalog edit / delete helpers
+# ---------------------------------------------------------------------------
+
+def edit_university(uni_id, name, acronym, location, description):
+    conn = get_db_connection()
+    conn.execute("UPDATE universities SET name=?, acronym=?, location=?, description=? WHERE id=?",
+                 (name, acronym, location, description, uni_id))
+    conn.commit(); conn.close(); load_catalog.clear()
+
+def delete_university(uni_id):
+    """Cascade-delete a university and all its colleges/schools/programmes/units (papers kept)."""
+    conn = get_db_connection()
+    with conn:
+        unit_ids = [r[0] for r in conn.execute(
+            "SELECT cu.id FROM course_units cu JOIN programmes p ON p.id=cu.programme_id JOIN schools s ON s.id=p.school_id JOIN colleges c ON c.id=s.college_id WHERE c.university_id=?", (uni_id,)).fetchall()]
+        if unit_ids:
+            conn.executemany("UPDATE papers SET course_unit_id=NULL WHERE course_unit_id=?", [(i,) for i in unit_ids])
+        conn.execute("DELETE FROM course_units WHERE id IN (SELECT cu.id FROM course_units cu JOIN programmes p ON p.id=cu.programme_id JOIN schools s ON s.id=p.school_id JOIN colleges c ON c.id=s.college_id WHERE c.university_id=?)", (uni_id,))
+        conn.execute("DELETE FROM programmes WHERE school_id IN (SELECT s.id FROM schools s JOIN colleges c ON c.id=s.college_id WHERE c.university_id=?)", (uni_id,))
+        conn.execute("DELETE FROM schools WHERE college_id IN (SELECT id FROM colleges WHERE university_id=?)", (uni_id,))
+        conn.execute("DELETE FROM colleges WHERE university_id=?", (uni_id,))
+        conn.execute("DELETE FROM universities WHERE id=?", (uni_id,))
+    conn.close(); load_catalog.clear()
+
+def edit_college(college_id, name):
+    conn = get_db_connection()
+    conn.execute("UPDATE colleges SET name=? WHERE id=?", (name, college_id))
+    conn.commit(); conn.close(); load_catalog.clear()
+
+def delete_college(college_id):
+    conn = get_db_connection()
+    with conn:
+        unit_ids = [r[0] for r in conn.execute(
+            "SELECT cu.id FROM course_units cu JOIN programmes p ON p.id=cu.programme_id JOIN schools s ON s.id=p.school_id WHERE s.college_id=?", (college_id,)).fetchall()]
+        if unit_ids:
+            conn.executemany("UPDATE papers SET course_unit_id=NULL WHERE course_unit_id=?", [(i,) for i in unit_ids])
+        conn.execute("DELETE FROM course_units WHERE id IN (SELECT cu.id FROM course_units cu JOIN programmes p ON p.id=cu.programme_id JOIN schools s ON s.id=p.school_id WHERE s.college_id=?)", (college_id,))
+        conn.execute("DELETE FROM programmes WHERE school_id IN (SELECT id FROM schools WHERE college_id=?)", (college_id,))
+        conn.execute("DELETE FROM schools WHERE college_id=?", (college_id,))
+        conn.execute("DELETE FROM colleges WHERE id=?", (college_id,))
+    conn.close(); load_catalog.clear()
+
+def edit_school(school_id, name):
+    conn = get_db_connection()
+    conn.execute("UPDATE schools SET name=? WHERE id=?", (name, school_id))
+    conn.commit(); conn.close(); load_catalog.clear()
+
+def delete_school(school_id):
+    conn = get_db_connection()
+    with conn:
+        unit_ids = [r[0] for r in conn.execute(
+            "SELECT cu.id FROM course_units cu JOIN programmes p ON p.id=cu.programme_id WHERE p.school_id=?", (school_id,)).fetchall()]
+        if unit_ids:
+            conn.executemany("UPDATE papers SET course_unit_id=NULL WHERE course_unit_id=?", [(i,) for i in unit_ids])
+        conn.execute("DELETE FROM course_units WHERE id IN (SELECT cu.id FROM course_units cu JOIN programmes p ON p.id=cu.programme_id WHERE p.school_id=?)", (school_id,))
+        conn.execute("DELETE FROM programmes WHERE school_id=?", (school_id,))
+        conn.execute("DELETE FROM schools WHERE id=?", (school_id,))
+    conn.close(); load_catalog.clear()
+
+def edit_programme(programme_id, name, duration_years):
+    conn = get_db_connection()
+    conn.execute("UPDATE programmes SET name=?, duration_years=? WHERE id=?", (name, duration_years, programme_id))
+    conn.commit(); conn.close(); load_catalog.clear()
+
+def delete_programme(programme_id):
+    conn = get_db_connection()
+    with conn:
+        unit_ids = [r[0] for r in conn.execute("SELECT id FROM course_units WHERE programme_id=?", (programme_id,)).fetchall()]
+        if unit_ids:
+            conn.executemany("UPDATE papers SET course_unit_id=NULL WHERE course_unit_id=?", [(i,) for i in unit_ids])
+        conn.execute("DELETE FROM course_units WHERE programme_id=?", (programme_id,))
+        conn.execute("DELETE FROM programmes WHERE id=?", (programme_id,))
+    conn.close(); load_catalog.clear()
+
+def edit_course_unit(unit_id, code, name, credits, year_of_study, semester):
+    conn = get_db_connection()
+    conn.execute("UPDATE course_units SET code=?, name=?, credits=?, year_of_study=?, semester=? WHERE id=?",
+                 (code, name, credits, year_of_study, semester, unit_id))
+    conn.commit(); conn.close(); load_catalog.clear()
+
+def delete_course_unit(unit_id):
+    conn = get_db_connection()
+    with conn:
+        conn.execute("UPDATE papers SET course_unit_id=NULL WHERE course_unit_id=?", (unit_id,))
+        conn.execute("DELETE FROM course_units WHERE id=?", (unit_id,))
+    conn.close(); load_catalog.clear()
+
 # ---------------------------------------------------------------------------
 # Papers and downloads
 # ---------------------------------------------------------------------------
 
-def save_paper_metadata(course_code, year, file_name, course_unit_id):
+def extract_pdf_metadata(pdf_bytes):
+    """Extract page count, file size, title and creation date from PDF bytes using pymupdf.
+    Returns a dict with keys: pages, size_kb, title, date."""
+    result = {"pages": None, "size_kb": round(len(pdf_bytes) / 1024, 1), "title": None, "date": None}
+    try:
+        with pymupdf.open(stream=pdf_bytes, filetype="pdf") as doc:
+            result["pages"] = doc.page_count
+            meta = doc.metadata or {}
+            raw_title = (meta.get("title") or "").strip()
+            if raw_title:
+                result["title"] = raw_title
+            for date_key in ("creationDate", "modDate"):
+                raw = (meta.get(date_key) or "").strip()
+                if raw:
+                    # PDF date format: D:YYYYMMDDHHmmSS or similar
+                    import re as _re
+                    m = _re.search(r"(\d{4})(\d{2})(\d{2})", raw)
+                    if m:
+                        result["date"] = f"{m.group(1)}-{m.group(2)}-{m.group(3)}"
+                        break
+    except Exception:
+        pass
+    return result
+
+
+def save_paper_metadata(course_code, year, file_name, course_unit_id,
+                        page_count=None, file_size_kb=None, pdf_title=None, pdf_date=None):
     conn = get_db_connection()
     conn.execute(
-        "INSERT INTO papers (course_code, year, file_name, course_unit_id, uploaded_at) VALUES (?, ?, ?, ?, ?)",
-        (course_code, year, file_name, course_unit_id, datetime.now().isoformat()),
+        "INSERT INTO papers (course_code, year, file_name, course_unit_id, uploaded_at, page_count, file_size_kb, pdf_title, pdf_date) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+        (course_code, year, file_name, course_unit_id, datetime.now().isoformat(), page_count, file_size_kb, pdf_title, pdf_date),
     )
     conn.commit()
     conn.close()
+    audit_log(
+        st.session_state.get("current_user", "system"),
+        "upload_paper",
+        f"{course_code} {year} → {file_name}",
+    )
 
 
 def get_papers_for_unit(unit_id, course_code):
@@ -803,11 +1299,37 @@ def get_papers_for_unit(unit_id, course_code):
 
 def get_paper(paper_id):
     conn = get_db_connection()
-    row = conn.execute("SELECT id, course_code, year, file_name FROM papers WHERE id = ?", (paper_id,)).fetchone()
+    row = conn.execute("SELECT id, course_code, year, file_name, page_count FROM papers WHERE id = ?", (paper_id,)).fetchone()
     conn.close()
     if not row:
         return None
-    return {"id": row[0], "course_code": row[1], "year": row[2], "file_name": row[3], "path": os.path.join(UPLOAD_DIR, row[3])}
+    return {"id": row[0], "course_code": row[1], "year": row[2], "file_name": row[3],
+            "path": os.path.join(UPLOAD_DIR, row[3]), "page_count": row[4]}
+
+
+def get_paper_page_count(paper_id):
+    """Return the page count for a paper (from DB if stored, else open the PDF)."""
+    conn = get_db_connection()
+    row = conn.execute("SELECT page_count, file_name FROM papers WHERE id = ?", (paper_id,)).fetchone()
+    conn.close()
+    if not row:
+        return None
+    page_count, file_name = row
+    if page_count:
+        return int(page_count)
+    path = os.path.join(UPLOAD_DIR, file_name)
+    if not os.path.exists(path):
+        return None
+    try:
+        with pymupdf.open(path) as doc:
+            return doc.page_count
+    except Exception:
+        return None
+
+
+def paper_price(page_count):
+    """Total price for a paper given its page count."""
+    return (page_count or 1) * PRICE_PER_PAGE
 
 
 def has_paid_for_paper(email, paper_id):
@@ -856,99 +1378,114 @@ VIEWER_TEMPLATE = """<!DOCTYPE html>
 <style>
   html, body { margin: 0; height: 100%; background: #1f2937; font-family: Arial, sans-serif;
     -webkit-user-select: none; user-select: none; -webkit-touch-callout: none; }
-  #bar { height: 36px; box-sizing: border-box; background: #111827; color: #f9fafb; padding: 9px 12px;
-    font-size: 13px; display: flex; justify-content: space-between; }
-  #pages { height: calc(100% - 36px); overflow-y: auto; padding: 12px; box-sizing: border-box; }
-  #pages canvas { display: block; margin: 0 auto 12px; max-width: 100%; background: #fff;
-    box-shadow: 0 2px 8px rgba(0, 0, 0, .4); pointer-events: none; }
-  #shield { position: fixed; inset: 36px 0 0 0; display: none; align-items: center; justify-content: center;
+  #bar { height: 48px; box-sizing: border-box; background: #111827; color: #f9fafb; padding: 0 12px;
+    font-size: 13px; display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+  #bar button { background: #374151; color: #f9fafb; border: none; border-radius: 4px;
+    padding: 5px 14px; font-size: 13px; cursor: pointer; }
+  #bar button:hover { background: #4b5563; }
+  #bar button:disabled { opacity: 0.35; cursor: default; }
+  #bar .pager { display: flex; align-items: center; gap: 6px; }
+  #bar .pager span { min-width: 90px; text-align: center; font-size: 13px; }
+  #page-area { height: calc(100% - 48px); overflow-y: auto; padding: 12px; box-sizing: border-box; }
+  #page-area canvas { display: block; margin: 0 auto; max-width: 100%; background: #fff;
+    box-shadow: 0 2px 8px rgba(0,0,0,.4); pointer-events: none; }
+  #shield { position: fixed; inset: 48px 0 0 0; display: none; align-items: center; justify-content: center;
     background: #111827; color: #f9fafb; text-align: center; padding: 24px; font-size: 15px; line-height: 1.6; }
   body.concealed #shield { display: flex; }
-  body.concealed #pages { visibility: hidden; }
+  body.concealed #page-area { visibility: hidden; }
   @media print { body { display: none !important; } }
 </style></head>
 <body class="concealed">
-<div id="bar"><span>Protected reader &mdash; read only in UNIPAST</span><span id="status">Loading&hellip;</span></div>
-<div id="pages"></div>
+<div id="bar">
+  <span>Protected reader &mdash; UNIPAST</span>
+  <div class="pager">
+    <button id="btnPrev" disabled>&#8592; Prev</button>
+    <span id="pageLabel">Loading&hellip;</span>
+    <button id="btnNext" disabled>Next &#8594;</button>
+  </div>
+  <span id="status"></span>
+</div>
+<div id="page-area"><canvas id="canvas"></canvas></div>
 <div id="shield"><div><strong>Paper hidden</strong><br>Keep your mouse over this reader to continue reading.<br>
-  <small>Screenshots and screen recording of papers are not allowed.</small></div></div>
+  <small>Screenshots and screen recording are not allowed.</small></div></div>
 <script>
 (function () {
-  // Pages arrive as watermarked images rendered on the server: the PDF itself never reaches the browser.
   const PAGES = __PAGES__;
-  const statusLabel = document.getElementById('status');
-  const pages = document.getElementById('pages');
+  const canvas  = document.getElementById('canvas');
+  const ctx     = canvas.getContext('2d');
+  const pageLabel = document.getElementById('pageLabel');
+  const status  = document.getElementById('status');
+  const btnPrev = document.getElementById('btnPrev');
+  const btnNext = document.getElementById('btnNext');
+  const pageArea = document.getElementById('page-area');
   let topDoc = document;
   try { topDoc = window.parent.document; } catch (e) {}
-  let hovering = false;
-  let lockedUntil = 0;
+  let hovering = false, lockedUntil = 0, currentPage = 0;
 
   const conceal = () => document.body.classList.add('concealed');
-  const refresh = () => {
-    const visible = hovering && Date.now() >= lockedUntil && topDoc.hasFocus() && !topDoc.hidden;
-    document.body.classList.toggle('concealed', !visible);
+  const reveal  = () => {
+    const ok = hovering && Date.now() >= lockedUntil && topDoc.hasFocus() && !topDoc.hidden;
+    document.body.classList.toggle('concealed', !ok);
   };
-  const lock = (ms) => {
-    lockedUntil = Date.now() + ms;
-    conceal();
-    setTimeout(refresh, ms + 50);
+  const lock = (ms) => { lockedUntil = Date.now() + ms; conceal(); setTimeout(reveal, ms + 50); };
+  const scrubClip = () => { try { navigator.clipboard.writeText('Screenshots of UNIPAST papers are not allowed.'); } catch(e){} };
+  const onKey = (e) => {
+    const k = (e.key || '').toLowerCase(), combo = e.ctrlKey || e.metaKey;
+    if (k === 'printscreen' || e.keyCode === 44) { e.preventDefault(); scrubClip(); lock(3000); }
+    else if (k === 'meta' || k === 'os' || (e.metaKey && e.shiftKey)) { lock(2000); }
+    else if (combo && ['p','s','c','u'].includes(k)) { e.preventDefault(); lock(1000); }
+    else if (k === 'arrowleft' || k === 'arrowup')   { showPage(currentPage - 1); }
+    else if (k === 'arrowright'|| k === 'arrowdown')  { showPage(currentPage + 1); }
   };
-  const scrubClipboard = () => {
-    try { navigator.clipboard.writeText('Screenshots of UNIPAST papers are not allowed.'); } catch (e) {}
-  };
-  const onKey = (event) => {
-    const key = (event.key || '').toLowerCase();
-    const combo = event.ctrlKey || event.metaKey;
-    if (key === 'printscreen' || event.keyCode === 44) {
-      event.preventDefault();
-      scrubClipboard();
-      lock(3000);
-    } else if (key === 'meta' || key === 'os' || (event.metaKey && event.shiftKey)) {
-      // Windows key (Win+Shift+S snipping) and macOS Cmd+Shift+3/4/5 screenshots.
-      lock(2000);
-    } else if (combo && ['p', 's', 'c', 'u'].includes(key)) {
-      event.preventDefault();
-      lock(1000);
-    }
-  };
-
-  document.documentElement.addEventListener('mouseenter', () => { hovering = true; refresh(); });
+  document.documentElement.addEventListener('mouseenter', () => { hovering = true; reveal(); });
   document.documentElement.addEventListener('mouseleave', () => { hovering = false; conceal(); });
-  document.addEventListener('touchstart', () => { hovering = true; refresh(); }, { passive: true });
-  [window, window.parent].forEach((target) => {
+  document.addEventListener('touchstart', () => { hovering = true; reveal(); }, { passive: true });
+  [window, window.parent].forEach((t) => {
     try {
-      target.addEventListener('blur', conceal);
-      target.addEventListener('focus', refresh);
-      target.addEventListener('beforeprint', conceal);
-      target.addEventListener('keydown', onKey, true);
-      target.addEventListener('keyup', onKey, true);
-    } catch (e) {}
+      t.addEventListener('blur', conceal);
+      t.addEventListener('focus', reveal);
+      t.addEventListener('beforeprint', conceal);
+      t.addEventListener('keydown', onKey, true);
+      t.addEventListener('keyup', onKey, true);
+    } catch(e) {}
   });
-  [document, topDoc].forEach((doc) => doc.addEventListener('visibilitychange', () => doc.hidden ? conceal() : refresh()));
-  ['contextmenu', 'copy', 'cut', 'dragstart', 'selectstart'].forEach((name) =>
-    document.addEventListener(name, (event) => event.preventDefault()));
+  [document, topDoc].forEach((d) => d.addEventListener('visibilitychange', () => d.hidden ? conceal() : reveal()));
+  ['contextmenu','copy','cut','dragstart','selectstart'].forEach((n) => document.addEventListener(n, (e) => e.preventDefault()));
 
-  if (!PAGES.length) {
-    statusLabel.textContent = 'This paper has no pages to show.';
-    return;
-  }
-  const cssWidth = Math.min(pages.clientWidth - 24, 1000);
-  let loaded = 0;
-  PAGES.forEach((data) => {
-    const canvas = document.createElement('canvas');
-    canvas.style.width = cssWidth + 'px';
-    pages.appendChild(canvas);
-    const image = new Image();
-    image.onload = () => {
-      canvas.width = image.naturalWidth;
-      canvas.height = image.naturalHeight;
-      canvas.getContext('2d').drawImage(image, 0, 0);
-      image.src = '';
-      loaded += 1;
-      statusLabel.textContent = loaded === PAGES.length ? PAGES.length + ' page(s)' : 'Loading page ' + loaded + ' of ' + PAGES.length;
-    };
-    image.src = 'data:image/jpeg;base64,' + data;
+  if (!PAGES.length) { pageLabel.textContent = 'No pages to show.'; return; }
+
+  // Pre-load all images into Image objects so navigation is instant.
+  const images = PAGES.map((data) => {
+    const img = new Image();
+    img.src = 'data:image/jpeg;base64,' + data;
+    return img;
   });
+
+  function showPage(n) {
+    n = Math.max(0, Math.min(PAGES.length - 1, n));
+    currentPage = n;
+    pageArea.scrollTop = 0;
+    const img = images[n];
+    const cssWidth = Math.min(pageArea.clientWidth - 24, 1000);
+    canvas.style.width = cssWidth + 'px';
+    const draw = () => {
+      canvas.width  = img.naturalWidth;
+      canvas.height = img.naturalHeight;
+      ctx.drawImage(img, 0, 0);
+    };
+    if (img.complete && img.naturalWidth) { draw(); }
+    else { img.onload = draw; }
+    pageLabel.textContent = 'Page ' + (n + 1) + ' of ' + PAGES.length;
+    btnPrev.disabled = (n === 0);
+    btnNext.disabled = (n === PAGES.length - 1);
+    status.textContent = '';
+  }
+
+  btnPrev.addEventListener('click', () => showPage(currentPage - 1));
+  btnNext.addEventListener('click', () => showPage(currentPage + 1));
+  showPage(0);
+  // Preload remaining pages in background after a short delay.
+  setTimeout(() => { images.forEach((img) => { if (!img.complete) img.src = img.src; }); }, 500);
 })();
 </script>
 </body></html>
@@ -1053,6 +1590,7 @@ def record_paper_view(paper_id, university, college):
 
 def open_paper(paper_id, university="", college=""):
     record_paper_view(paper_id, university, college)
+    track_view(st.session_state.current_user, paper_id)
     st.session_state.open_paper_id = paper_id
 
 
@@ -1151,7 +1689,7 @@ def render_gemini_assistant(paper, pdf_bytes):
 # Shared UI helpers
 # ---------------------------------------------------------------------------
 
-NAV_HOME, NAV_BROWSE, NAV_MINE, NAV_ADMIN = "🏠 Home", "🏛️ Universities", "📚 My Papers", "🛠️ Admin"
+NAV_HOME, NAV_BROWSE, NAV_MINE, NAV_DASHBOARD, NAV_ADMIN = "🏠 Home", "🏛️ Universities", "📚 My Papers", "👤 My Profile", "🛠️ Admin"
 # Streamlit forgets a widget's value when the widget is not drawn (e.g. while the reader is open);
 # these keys are re-assigned on every run so the student comes back to the same course and year.
 PERSISTED_WIDGET_PREFIXES = ("college_", "school_", "programme_", "year_", "paper_choice_")
@@ -1248,13 +1786,17 @@ def cancel_payment():
 def payment_dialog(pending):
     st.markdown(f"**{pending['course_code']} — {pending['course_name']}**")
     st.caption(f"{pending['paper_year']} paper · {pending['university']}")
-    st.markdown(f"## {format_price(PAYMENT_AMOUNT)}")
+    pages = pending.get("page_count") or get_paper_page_count(pending["paper_id"]) or 1
+    total = paper_price(pages)
+    st.markdown(f"## {format_price(total)}")
+    st.caption(f"{pages} pages × UGX {PRICE_PER_PAGE:,} per page")
     merchant = os.environ.get("PAYMENT_MOMO_NUMBER")
     send_to = f" to **{merchant}**" if merchant else ""
     st.markdown(
-        f"1. Send **{format_price(PAYMENT_AMOUNT)}**{send_to} with MTN MoMo or Airtel Money.\n"
+        f"1. Send **{format_price(total)}**{send_to} with MTN MoMo or Airtel Money.\n"
         "2. Enter the number you paid from and the transaction ID from the confirmation SMS.\n"
-        "3. The paper opens straight away and stays in **My Papers**, where you can read it online at any time."
+        "3. The paper opens straight away and stays in **My Papers**, where you can read it online at any time.\n"
+        "4. Navigate the paper **page by page** using the Prev / Next buttons in the reader."
     )
     saved_phone = get_user_phone(st.session_state.current_user) or ""
     if saved_phone.startswith("+256"):
@@ -1262,7 +1804,7 @@ def payment_dialog(pending):
     with st.form("payment_form", border=False):
         phone = st.text_input("Mobile Money number", value=saved_phone, placeholder="07XXXXXXXX")
         reference = st.text_input("Transaction ID", placeholder="e.g. MP240612.1234.A56789")
-        if st.form_submit_button(f"Confirm payment of {format_price(PAYMENT_AMOUNT)}", type="primary", width="stretch"):
+        if st.form_submit_button(f"Confirm payment of {format_price(total)}", type="primary", width="stretch"):
             normalized = normalize_phone(phone)
             if not normalized:
                 st.error("Enter a valid phone number, e.g. 0772123456.")
@@ -1273,7 +1815,7 @@ def payment_dialog(pending):
             else:
                 record_download(
                     st.session_state.current_user, pending["university"], pending["college"], pending["school"],
-                    pending["course_code"], pending["course_name"], PAYMENT_AMOUNT, reference.strip(), normalized,
+                    pending["course_code"], pending["course_name"], total, reference.strip(), normalized,
                     pending["paper_id"],
                 )
                 st.session_state.pending_payment = None
@@ -1348,8 +1890,11 @@ def render_course_unit_row(uni, college, school, programme, unit, papers, purcha
                     args=(paper_id, uni["name"], college["name"]), width="stretch",
                 )
             else:
+                _pc = get_paper_page_count(paper_id)
+                _label = (f"Pay {format_price(paper_price(_pc))} ({_pc} pp)"
+                          if _pc else f"UGX {PRICE_PER_PAGE:,}/page")
                 st.button(
-                    f"Pay {format_price(PAYMENT_AMOUNT)}", key=f"pay_{key_prefix}{unit['id']}", width="stretch",
+                    _label, key=f"pay_{key_prefix}{unit['id']}", width="stretch",
                     on_click=start_payment, args=({
                         "paper_id": paper_id,
                         "paper_year": years_by_id[paper_id],
@@ -1358,6 +1903,7 @@ def render_course_unit_row(uni, college, school, programme, unit, papers, purcha
                         "school": school["name"],
                         "course_code": unit["code"],
                         "course_name": unit["name"],
+                        "page_count": _pc,
                     },),
                 )
 
@@ -1415,11 +1961,61 @@ def render_browse(papers, purchased):
     if st.session_state.selected_university:
         render_university_details(st.session_state.selected_university, papers, purchased)
         return
+
+    if not is_admin():
+        uni_slug, college_id = get_user_college(st.session_state.current_user)
+        if uni_slug and college_id:
+            # Student is locked to their own university; go straight to its details page.
+            if not st.session_state.selected_university:
+                st.session_state.selected_university = uni_slug
+                st.rerun()
+
     hero("Universities", "Choose your university, or search for a course unit code, course unit, course or university.", compact=True)
     st.text_input(
         "Search", key="search_query", label_visibility="collapsed",
         placeholder="🔍  Search e.g. BIT1101, Database Systems, Bachelor of Commerce, Gulu…",
     )
+
+    # ── Advanced search filters ───────────────────────────────────────────────
+    with st.expander("🔽 Advanced filters", expanded=False):
+        catalog = load_catalog()
+        fc1, fc2, fc3, fc4 = st.columns(4)
+        all_unis   = [u["name"] for u in catalog]
+        flt_uni    = fc1.selectbox("University",  ["All"] + all_unis, key="flt_uni")
+        # Build college list based on selected university
+        uni_obj    = next((u for u in catalog if u["name"] == flt_uni), None) if flt_uni != "All" else None
+        all_cols   = ([c["name"] for c in uni_obj["colleges"]] if uni_obj else
+                      [c["name"] for u in catalog for c in u["colleges"]])
+        flt_col    = fc2.selectbox("College / Faculty", ["All"] + sorted(set(all_cols)), key="flt_col")
+        flt_year   = fc3.selectbox("Year of study",  ["All"] + [str(y) for y in range(1, 6)], key="flt_year")
+        flt_sem    = fc4.selectbox("Semester", ["All", "Semester 1", "Semester 2"], key="flt_sem")
+
+        adv_active = any(v != "All" for v in [flt_uni, flt_col, flt_year, flt_sem])
+        if adv_active:
+            filtered_units = []
+            for u in catalog:
+                if flt_uni != "All" and u["name"] != flt_uni:
+                    continue
+                for college, school, prog in all_programmes(u):
+                    if flt_col != "All" and college["name"] != flt_col:
+                        continue
+                    for unit in prog["course_units"]:
+                        if flt_year != "All" and str(unit.get("year", "")) != flt_year:
+                            continue
+                        if flt_sem != "All":
+                            sem_map = {"Semester 1": 1, "Semester 2": 2}
+                            if unit.get("semester") != sem_map.get(flt_sem):
+                                continue
+                        filtered_units.append((u, college, school, prog, unit))
+            st.caption(f"{len(filtered_units)} course units match your filters")
+            with_papers = sum(1 for item in filtered_units if papers_for(item[4], papers))
+            st.caption(f"{with_papers} with uploaded papers")
+            if filtered_units:
+                st.markdown("#### Filtered course units")
+                for u, college, school, prog, unit in filtered_units[:60]:
+                    render_course_unit_row(u, college, school, prog, unit, papers, purchased,
+                                          show_context=True, key_prefix="flt_")
+
     query = st.session_state.search_query.strip()
     if query:
         render_search_results(query, papers, purchased)
@@ -1433,15 +2029,30 @@ def render_university_details(university_slug, papers, purchased):
         st.session_state.selected_university = None
         st.error("University not found.")
         return
+    render_brand_header(university_slug, uni["name"], uni["acronym"])
+    st.markdown(
+        f'<p class="up-crumbs">📍 {escape(uni["location"])} — {escape(uni["description"])}</p>',
+        unsafe_allow_html=True,
+    )
+    if not is_admin():
+        pass  # back button only for admins / non-locked students
     st.button("← All universities", key="back_to_list", on_click=back_to_university_list, type="tertiary")
-    hero(f"{uni['name']} ({uni['acronym']})", f"📍 {uni['location']} — {uni['description']}", compact=True)
     if not uni["colleges"]:
         st.info("No colleges or faculties have been added for this university yet.")
         return
 
     cols = st.columns(3)
-    colleges = {c["id"]: c for c in uni["colleges"]}
-    college = colleges[cols[0].selectbox("College / Faculty", list(colleges), format_func=lambda cid: colleges[cid]["name"], key=f"college_{uni['id']}")]
+    all_colleges = {c["id"]: c for c in uni["colleges"]}
+    if not is_admin():
+        _, user_college_id = get_user_college(st.session_state.current_user)
+        if user_college_id and user_college_id in all_colleges:
+            # Student sees only their own college — no selectbox shown.
+            college = all_colleges[user_college_id]
+            cols[0].markdown(f"**{college['name']}**")
+        else:
+            college = all_colleges[cols[0].selectbox("College / Faculty", list(all_colleges), format_func=lambda cid: all_colleges[cid]["name"], key=f"college_{uni['id']}")]
+    else:
+        college = all_colleges[cols[0].selectbox("College / Faculty", list(all_colleges), format_func=lambda cid: all_colleges[cid]["name"], key=f"college_{uni['id']}")]
     if not college["schools"]:
         st.info("No schools or departments have been added for this college yet.")
         return
@@ -1637,10 +2248,22 @@ def render_new_this_week(papers, purchased, by_unit, by_place):
 def render_home(papers):
     catalog = load_catalog()
     programmes = [p for u in catalog for _, _, p in all_programmes(u)]
-    hero(
-        "Revise with real past papers",
-        f"Past examination papers from {len(catalog)} Ugandan universities. Find your course unit, pay {format_price(PAYMENT_AMOUNT)} and start revising.",
-    )
+    # Show university-branded header if student has a university set.
+    if not is_admin():
+        uni_slug, _ = get_user_college(st.session_state.current_user)
+        if uni_slug:
+            uni = next((u for u in catalog if u["slug"] == uni_slug), None)
+            render_brand_header(uni_slug, uni["name"] if uni else None, uni["acronym"] if uni else None)
+        else:
+            hero(
+                "Revise with real past papers",
+                f"Past examination papers from {len(catalog)} Ugandan universities. Find your course unit, pay UGX {PRICE_PER_PAGE:,}/page and start revising.",
+            )
+    else:
+        hero(
+            "Revise with real past papers",
+            f"Past examination papers from {len(catalog)} Ugandan universities. Find your course unit, pay UGX {PRICE_PER_PAGE:,}/page and start revising.",
+        )
     st.text_input(
         "Find your paper", key="home_search", on_change=home_search_submitted,
         placeholder="🔍  Type a course unit code or name and press Enter, e.g. BIT1101",
@@ -1660,7 +2283,7 @@ def render_home(papers):
     steps = st.columns(3)
     for col, (number, title, text) in zip(steps, [
         ("1", "Find your course unit", "Search by code, or pick university → college → school → year → semester."),
-        ("2", f"Pay {format_price(PAYMENT_AMOUNT)}", "Pay once per paper with MTN MoMo or Airtel Money."),
+        ("2", f"UGX {PRICE_PER_PAGE:,} per page", "Pay once per paper (UGX 200 × number of pages) with MTN MoMo or Airtel Money."),
         ("3", "Read and study online", "Read the paper in the app at any time and ask Gemini to explain questions."),
     ]):
         with col.container(border=True, height="stretch"):
@@ -1677,8 +2300,13 @@ def render_home(papers):
 
     head = st.columns([4, 1], vertical_alignment="bottom")
     head[0].markdown("#### Universities")
-    head[1].button("See all →", type="tertiary", on_click=go_to, args=(NAV_BROWSE,), key="see_all_unis")
-    render_university_grid(catalog[:6], "home_uni")
+    if not is_admin():
+        uni_slug, _ = get_user_college(st.session_state.current_user)
+        uni_list = [u for u in catalog if u["slug"] == uni_slug] if uni_slug else catalog[:6]
+    else:
+        head[1].button("See all →", type="tertiary", on_click=go_to, args=(NAV_BROWSE,), key="see_all_unis")
+        uni_list = catalog[:6]
+    render_university_grid(uni_list, "home_uni")
 
 
 # ---------------------------------------------------------------------------
@@ -1693,51 +2321,144 @@ def select_by_id(label, rows, key, format_row=lambda row: row[1]):
 
 
 def render_paper_upload():
+    """Cascading upload: University → College → School → Year → Semester → Course → Course Unit → PDF."""
+    st.markdown("#### Upload a past paper")
     catalog = load_catalog()
-    unis = {u["id"]: u for u in catalog}
-    cols = st.columns(2)
-    uni = unis.get(cols[0].selectbox("University", list(unis), format_func=lambda uid: unis[uid]["name"], key="upload_uni"))
-    colleges = {c["id"]: c for c in uni["colleges"]} if uni else {}
-    college = colleges.get(cols[1].selectbox("College / Faculty", list(colleges), format_func=lambda cid: colleges[cid]["name"], key="upload_college"))
-    schools = {s["id"]: s for s in college["schools"]} if college else {}
-    school = schools.get(cols[0].selectbox("School / Department", list(schools), format_func=lambda sid: schools[sid]["name"], key="upload_school"))
-    programmes = {p["id"]: p for p in school["programmes"]} if school else {}
-    programme = programmes.get(cols[1].selectbox("Course", list(programmes), format_func=lambda pid: programmes[pid]["name"], key="upload_programme"))
-    units = {u["id"]: u for u in programme["course_units"]} if programme else {}
-    unit = units.get(st.selectbox(
-        "Course unit",
-        list(units),
-        format_func=lambda unit_id: f"Year {units[unit_id]['year']} {semester_label(units[unit_id]['semester'])} — {units[unit_id]['code']} {units[unit_id]['name']}",
-        key="upload_unit",
-    ))
-    with st.form("upload_paper_form", clear_on_submit=True):
-        exam_year = st.text_input("Academic examination year", placeholder="e.g. 2024/2025")
-        uploaded_file = st.file_uploader("Past paper (PDF only)", type=["pdf"])
-        if st.form_submit_button("Upload paper", type="primary"):
-            if not (unit and exam_year.strip() and uploaded_file):
-                st.warning("Choose a course unit, enter the exam year, and attach a PDF before uploading.")
-            elif not uploaded_file.getvalue().startswith(b"%PDF"):
-                st.error("That file is not a valid PDF.")
-            else:
-                exam_year = exam_year.strip()
-                safe_year = exam_year.replace("/", "-").replace("\\", "-")
-                safe_filename = os.path.basename(uploaded_file.name).replace(" ", "_")
-                clean_filename = f"{unit['code']}_{unit['id']}_{safe_year}_{safe_filename}"
-                try:
-                    with open(os.path.join(UPLOAD_DIR, clean_filename), "wb") as f:
-                        f.write(uploaded_file.getbuffer())
-                except OSError as exc:
-                    st.error(f"Could not save the file in '{UPLOAD_DIR}': {exc.strerror}. Check that the folder is writable.")
-                else:
-                    save_paper_metadata(unit["code"], exam_year, clean_filename, unit["id"])
-                    st.success(f"Paper uploaded for {unit['code']} ({exam_year}) — {uni['name']}.")
-    if unit:
-        papers = get_papers_for_unit(unit["id"], unit["code"])
-        if papers:
-            st.markdown("**Papers already uploaded for this course unit**")
-            for paper in papers:
-                st.write(f"• {paper['year']} — {paper['file_name']}")
+    if not catalog:
+        st.warning("No universities in the catalog yet. Add one in the Catalog tab first.")
+        return
 
+    r1a, r1b = st.columns(2)
+    unis = {u["id"]: u for u in catalog}
+    uni_id = r1a.selectbox(
+        "University", [None] + list(unis),
+        format_func=lambda uid: "— Select university —" if uid is None else unis[uid]["name"],
+        key="up_uni",
+    )
+    uni = unis.get(uni_id)
+    colleges = {c["id"]: c for c in uni["colleges"]} if uni else {}
+    col_id = r1b.selectbox(
+        "College / Faculty", [None] + list(colleges),
+        format_func=lambda cid: "— Select college —" if cid is None else colleges[cid]["name"],
+        key="up_col",
+    )
+    college = colleges.get(col_id)
+
+    r2a, r2b = st.columns(2)
+    schools = {s["id"]: s for s in college["schools"]} if college else {}
+    sch_id = r2a.selectbox(
+        "School / Department", [None] + list(schools),
+        format_func=lambda sid: "— Select school —" if sid is None else schools[sid]["name"],
+        key="up_sch",
+    )
+    school = schools.get(sch_id)
+    programmes = {p["id"]: p for p in school["programmes"]} if school else {}
+    prog_id = r2b.selectbox(
+        "Course / Programme", [None] + list(programmes),
+        format_func=lambda pid: "— Select course —" if pid is None else programmes[pid]["name"],
+        key="up_prog",
+    )
+    programme = programmes.get(prog_id)
+
+    all_units = programme["course_units"] if programme else []
+    available_years = sorted({u["year"] for u in all_units}) if all_units else list(range(1, 6))
+    r3a, r3b = st.columns(2)
+    sel_year = r3a.selectbox(
+        "Year of study",
+        [None] + available_years,
+        format_func=lambda y: "— Select year —" if y is None else f"Year {y}",
+        key="up_year",
+    )
+    units_in_year = [u for u in all_units if u["year"] == sel_year] if sel_year else []
+    available_sems = sorted({u["semester"] for u in units_in_year}) if units_in_year else [1, 2, 3]
+    sel_sem = r3b.selectbox(
+        "Semester",
+        [None] + available_sems,
+        format_func=lambda s: "— Select semester —" if s is None else semester_label(s),
+        key="up_sem",
+    )
+
+    units_filtered = {u["id"]: u for u in units_in_year if u["semester"] == sel_sem} if sel_sem else {}
+    unit_id = st.selectbox(
+        "Course unit",
+        [None] + list(units_filtered),
+        format_func=lambda uid: "— Select course unit —" if uid is None
+                                else f"{units_filtered[uid]['code']} — {units_filtered[uid]['name']}",
+        key="up_unit",
+    )
+    unit = units_filtered.get(unit_id)
+
+    if unit:
+        existing = get_papers_for_unit(unit["id"], unit["code"])
+        if existing:
+            st.info(f"**{len(existing)} paper(s) already uploaded for {unit['code']}:** " +
+                    ", ".join(p["year"] for p in existing))
+    st.divider()
+    # Live PDF preview extracted outside the form so it updates immediately on file select
+    uploaded_file = st.file_uploader("Past paper PDF", type=["pdf"], key="up_pdf_file")
+    pdf_meta = {}
+    if uploaded_file:
+        pdf_bytes = uploaded_file.getvalue()
+        if pdf_bytes.startswith(b"%PDF"):
+            pdf_meta = extract_pdf_metadata(pdf_bytes)
+            with st.container(border=True):
+                st.markdown("**📄 PDF details**")
+                m1, m2, m3, m4 = st.columns(4)
+                m1.metric("File name",  uploaded_file.name[:30] + ("…" if len(uploaded_file.name) > 30 else ""))
+                m2.metric("Pages",      pdf_meta.get("pages") or "—")
+                m3.metric("Size",       f"{pdf_meta.get('size_kb', 0):.0f} KB")
+                m4.metric("PDF date",   pdf_meta.get("date") or "—")
+                if pdf_meta.get("title"):
+                    st.caption(f"📝 PDF title: {pdf_meta['title']}")
+        else:
+            st.error("That file is not a valid PDF.")
+            uploaded_file = None
+
+    with st.form("upload_paper_form", clear_on_submit=True):
+        exam_year = st.text_input("Academic / examination year", placeholder="e.g. 2024/2025 or 2024")
+        submitted = st.form_submit_button("📤 Upload paper", type="primary", use_container_width=True)
+        if submitted:
+            errors = (
+                (not uni,               "Select a university."),
+                (not college,           "Select a college / faculty."),
+                (not school,            "Select a school / department."),
+                (not programme,         "Select a course / programme."),
+                (not sel_year,          "Select the year of study."),
+                (not sel_sem,           "Select the semester."),
+                (not unit,              "Select a course unit."),
+                (not exam_year.strip(), "Enter the examination year, e.g. 2024/2025."),
+                (not uploaded_file,     "Attach a PDF file above the form."),
+            )
+            for cond, msg in errors:
+                if cond:
+                    st.error(msg)
+                    break
+            else:
+                ey        = exam_year.strip()
+                safe_ey   = ey.replace("/", "-").replace("\\", "-")
+                safe_name = os.path.basename(uploaded_file.name).replace(" ", "_")
+                filename  = f"{unit['code']}_{unit['id']}_{safe_ey}_{safe_name}"
+                try:
+                    with open(os.path.join(UPLOAD_DIR, filename), "wb") as fh:
+                        fh.write(uploaded_file.getbuffer())
+                except OSError as exc:
+                    st.error(f"Could not save the file: {exc.strerror}")
+                else:
+                    save_paper_metadata(
+                        unit["code"], ey, filename, unit["id"],
+                        page_count   = pdf_meta.get("pages"),
+                        file_size_kb = pdf_meta.get("size_kb"),
+                        pdf_title    = pdf_meta.get("title"),
+                        pdf_date     = pdf_meta.get("date"),
+                    )
+                    load_catalog.clear()
+                    pages_str = f" · {pdf_meta['pages']} pages" if pdf_meta.get("pages") else ""
+                    size_str  = f" · {pdf_meta['size_kb']:.0f} KB" if pdf_meta.get("size_kb") else ""
+                    st.success(
+                        f"✅ Uploaded **{unit['code']} — {unit['name']}** ({ey}){pages_str}{size_str}\n"
+                        f"{uni['name']} · {college['name']} · {school['name']} "
+                        f"· Year {sel_year} · {semester_label(sel_sem)}"
+                    )
 
 def render_admin_papers():
     conn = get_db_connection()
@@ -1918,26 +2639,29 @@ def render_db_users():
     rows = db_rows(
         """
         SELECT users.email, users.student_number, users.phone, users.verified,
-               (SELECT COUNT(*) FROM downloads WHERE downloads.email = users.email)
+               (SELECT COUNT(*) FROM downloads WHERE downloads.email = users.email),
+               COALESCE(users.role,'student')
         FROM users ORDER BY users.email
         """
     )
     rows = [row for row in rows if matches(query, *row[:3])]
     st.dataframe(
-        [{"Email": e, "Student number": n or "—", "Phone": local_phone(p) or "—", "Verified": "✅" if v else "—", "Payments": c}
-         for e, n, p, v, c in rows],
+        [{"Email": e, "Student number": n or "—", "Phone": local_phone(p) or "—",
+          "Verified": "✅" if v else "—", "Payments": c, "Role": role}
+         for e, n, p, v, c, role in rows],
         hide_index=True, width="stretch",
     )
     email = pick_row("Edit a user", [row[0] for row in rows], "db_user_pick", lambda e: e)
     if not email:
         return
-    _, number, phone, verified, payments = next(row for row in rows if row[0] == email)
+    _, number, phone, verified, payments, cur_role = next(row for row in rows if row[0] == email)
     with st.form("db_edit_user"):
         st.markdown(f"**Edit {email}**")
         new_email = st.text_input("Email", value=email).strip().lower()
-        cols = st.columns(2)
+        cols = st.columns(3)
         new_number = cols[0].text_input("Student number", value=number or "")
         new_phone = cols[1].text_input("Phone number", value=local_phone(phone))
+        new_role = cols[2].selectbox("Role", ["student", "lecturer", "admin"], index=["student", "lecturer", "admin"].index(cur_role if cur_role in ("student","lecturer","admin") else "student"))
         new_verified = st.checkbox("Verified", value=bool(verified))
         if st.form_submit_button("Save changes", type="primary"):
             problem, student_number, phone_value = check_student_details(new_number, new_phone, except_email=email)
@@ -1951,12 +2675,14 @@ def render_db_users():
                 st.error(problem)
             else:
                 db_write([
-                    ("UPDATE users SET email = ?, student_number = ?, phone = ?, verified = ? WHERE email = ?",
-                     (new_email, student_number, phone_value, int(new_verified), email)),
+                    ("UPDATE users SET email = ?, student_number = ?, phone = ?, verified = ?, role = ? WHERE email = ?",
+                     (new_email, student_number, phone_value, int(new_verified), new_role, email)),
                     ("UPDATE downloads SET email = ? WHERE email = ?", (new_email, email)),
                     ("DELETE FROM login_failures WHERE email = ?", (email,)),
                     ("DELETE FROM verification_codes WHERE email = ?", (email,)),
                 ])
+                audit_log(st.session_state.current_user, "edit_user",
+                          f"email={email}→{new_email} role={cur_role}→{new_role}")
                 st.session_state.db_user_pick_next = new_email
                 st.session_state.flash = f"Saved {new_email}."
                 st.rerun()
@@ -1986,6 +2712,7 @@ def render_db_users():
                     ("DELETE FROM login_failures WHERE email = ?", (email,)),
                     ("DELETE FROM verification_codes WHERE email = ?", (email,)),
                 ])
+                audit_log(st.session_state.current_user, "delete_user", f"email={email}")
                 st.session_state.db_user_pick_next = None
                 st.session_state.flash = f"Deleted {email}."
                 st.rerun()
@@ -2076,6 +2803,8 @@ def render_db_papers():
                 path = os.path.join(UPLOAD_DIR, os.path.basename(file_name))
                 if os.path.exists(path):
                     os.remove(path)
+                audit_log(st.session_state.current_user, "delete_paper",
+                          f"paper_id={paper_id} file={file_name}")
                 st.session_state.db_paper_pick_next = None
                 st.session_state.flash = f"Deleted paper #{paper_id}."
                 st.rerun()
@@ -2123,101 +2852,921 @@ def render_admin_database():
         render_db_backup()
 
 
-def render_admin_upload():
-    hero("Admin dashboard", "Upload papers, manage the database, review payments and edit the university catalog.", compact=True)
-    upload_tab, database_tab, papers_tab, payments_tab, catalog_tab = st.tabs(
-        ["📤 Upload paper", "🗄️ Database", "📄 Papers", "💳 Payments", "🗂️ Catalog"]
+# ---------------------------------------------------------------------------
+# Admin: papers management (upload + edit + delete)
+# ---------------------------------------------------------------------------
+
+def render_bulk_upload():
+    """Upload multiple PDFs at once; auto-index course code from filename."""
+    st.markdown("#### Bulk PDF Upload")
+    st.caption("Upload several past-paper PDFs at once. The course code is detected from each filename (e.g. `BIT1101_2023.pdf`).")
+    files = st.file_uploader(
+        "Drop PDF files here or click to browse",
+        type=["pdf"],
+        accept_multiple_files=True,
+        key="bulk_pdf_files",
+        help="Drag and drop multiple files or click to pick them.",
     )
-    with upload_tab:
+    if not files:
+        return
+    catalog = load_catalog()
+    # Build a code → (unit_id, unit_name) lookup for auto-indexing
+    code_index = {}
+    for u in catalog:
+        for _, _, prog in all_programmes(u):
+            for unit in prog.get("course_units", []):
+                code_index[unit["code"].replace(" ", "").upper()] = unit["id"]
+
+    exam_year = st.text_input("Exam year (applied to all files)", value=str(datetime.now().year), key="bulk_exam_year")
+    if st.button("Upload all", type="primary", key="bulk_upload_btn"):
+        success, skipped = 0, 0
+        actor = st.session_state.current_user
+        for f in files:
+            raw_name = f.name
+            # Auto-detect course code: uppercase letters/digits sequence at start of filename
+            m = re.match(r"([A-Za-z]{2,6}\s*\d{3,4}[A-Za-z]?)", raw_name.replace("_", " ").replace("-", " "))
+            detected_code = m.group(1).replace(" ", "").upper() if m else raw_name.rsplit(".", 1)[0].upper()
+            unit_id = code_index.get(detected_code)
+            pdf_bytes = f.read()
+            meta = extract_pdf_metadata(pdf_bytes)
+            safe_name = f"{detected_code}_{exam_year}_{uuid.uuid4().hex[:8]}.pdf"
+            dest = os.path.join(UPLOAD_DIR, safe_name)
+            with open(dest, "wb") as fh:
+                fh.write(pdf_bytes)
+            conn = get_db_connection()
+            conn.execute(
+                "INSERT INTO papers (course_code, year, file_name, course_unit_id, uploaded_at, page_count, file_size_kb, pdf_title, pdf_date)"
+                " VALUES (?, ?, ?, ?, datetime('now'), ?, ?, ?, ?)",
+                (detected_code, exam_year, safe_name, unit_id,
+                 meta["page_count"], meta["size_kb"], meta["title"], meta["date"]),
+            )
+            conn.commit()
+            conn.close()
+            audit_log(actor, "bulk_upload", f"{detected_code} {exam_year} → {safe_name}")
+            success += 1
+        st.success(f"Uploaded {success} paper(s). {skipped} skipped.")
+        st.rerun()
+
+    # Preview table of detected codes
+    if files:
+        st.markdown("**Auto-detected course codes:**")
+        for f in files:
+            m = re.match(r"([A-Za-z]{2,6}\s*\d{3,4}[A-Za-z]?)", f.name.replace("_", " ").replace("-", " "))
+            detected = m.group(1).replace(" ", "").upper() if m else "?"
+            indexed = "✅ indexed" if detected in code_index else "⚠️ not in catalog"
+            st.caption(f"**{f.name}** → `{detected}` {indexed}")
+
+
+def render_admin_papers_tab():
+    """Full papers management: upload, search/filter by university, edit metadata, delete."""
+    up_col, bulk_col, mgmt_col = st.tabs(["📤 Upload new paper", "📦 Bulk upload", "📋 Manage papers"])
+
+    with up_col:
         render_paper_upload()
-    with database_tab:
-        render_admin_database()
-    with papers_tab:
-        render_admin_papers()
-    with payments_tab:
-        render_admin_payments()
-    with catalog_tab:
-        catalog = load_catalog()
-        programmes = [p for u in catalog for _, _, p in all_programmes(u)]
-        cols = st.columns(5)
-        cols[0].metric("Universities", len(catalog))
-        cols[1].metric("Colleges", sum(len(u["colleges"]) for u in catalog))
-        cols[2].metric("Schools", sum(len(c["schools"]) for u in catalog for c in u["colleges"]))
-        cols[3].metric("Courses", len(programmes))
-        cols[4].metric("Course units", f"{sum(len(p['course_units']) for p in programmes):,}")
-        st.caption("The catalog comes from lib/UNIVERSITIES QNBANK.py. Make permanent changes there and bump its CATALOG_VERSION; items added here are replaced when it reseeds.")
-        with st.expander("Add a new university"):
-            with st.form("add_university_form", clear_on_submit=True):
-                uni_name = st.text_input("University Name")
-                uni_acronym = st.text_input("Acronym")
-                uni_location = st.text_input("Location")
-                uni_description = st.text_area("Description")
-                if st.form_submit_button("Create University"):
-                    if uni_name and uni_location and uni_description:
-                        add_university(uni_name, uni_acronym, uni_location, uni_description)
-                        st.success(f"University '{uni_name}' added to the catalog.")
-                    else:
-                        st.warning("Provide name, location, and description.")
-        with st.expander("Add colleges, schools, courses and course units", expanded=True):
-            render_catalog_editor()
+
+    with bulk_col:
+        render_bulk_upload()
+
+    with mgmt_col:
+        st.markdown("#### All uploaded papers")
+        uni_rows = get_universities_for_select()
+        uni_map = {r[0]: r[1] for r in uni_rows}
+        filter_uni = st.selectbox(
+            "Filter by university",
+            [None] + list(uni_map),
+            format_func=lambda uid: "All universities" if uid is None else uni_map[uid],
+            key="mgmt_filter_uni",
+        )
+        conn = get_db_connection()
+        if filter_uni:
+            rows = conn.execute(
+                """SELECT p.id, p.course_code, p.year, p.file_name, u.name, prog.name, p.uploaded_at
+                   FROM papers p
+                   LEFT JOIN course_units cu ON cu.id = p.course_unit_id
+                   LEFT JOIN programmes prog ON prog.id = cu.programme_id
+                   LEFT JOIN schools s ON s.id = prog.school_id
+                   LEFT JOIN colleges c ON c.id = s.college_id
+                   LEFT JOIN universities u ON u.id = c.university_id
+                   WHERE u.id = ? ORDER BY p.id DESC""", (filter_uni,)
+            ).fetchall()
+        else:
+            rows = conn.execute(
+                """SELECT p.id, p.course_code, p.year, p.file_name, u.name, prog.name, p.uploaded_at
+                   FROM papers p
+                   LEFT JOIN course_units cu ON cu.id = p.course_unit_id
+                   LEFT JOIN programmes prog ON prog.id = cu.programme_id
+                   LEFT JOIN schools s ON s.id = prog.school_id
+                   LEFT JOIN colleges c ON c.id = s.college_id
+                   LEFT JOIN universities u ON u.id = c.university_id
+                   ORDER BY p.id DESC"""
+            ).fetchall()
+        conn.close()
+
+        search = st.text_input("Search", placeholder="Course code, year or file…", key="mgmt_paper_search").strip().lower()
+        rows = [r for r in rows if not search or any(search in str(v or "").lower() for v in r)]
+
+        if not rows:
+            st.info("No papers found.")
+            return
+
+        PAGE_SIZE = 20
+        total_pages = max(1, (len(rows) + PAGE_SIZE - 1) // PAGE_SIZE)
+        page_key = "mgmt_papers_page"
+        if page_key not in st.session_state:
+            st.session_state[page_key] = 1
+        # Reset to page 1 when filters change
+        if f"{page_key}_last_search" not in st.session_state or st.session_state[f"{page_key}_last_search"] != search:
+            st.session_state[page_key] = 1
+            st.session_state[f"{page_key}_last_search"] = search
+
+        pg_cols = st.columns([2, 1, 2])
+        pg_cols[1].caption(f"Page {st.session_state[page_key]} / {total_pages}  ·  {len(rows)} papers")
+        if pg_cols[0].button("← Prev", key="mgmt_pg_prev", disabled=st.session_state[page_key] <= 1):
+            st.session_state[page_key] -= 1
+            st.rerun()
+        if pg_cols[2].button("Next →", key="mgmt_pg_next", disabled=st.session_state[page_key] >= total_pages):
+            st.session_state[page_key] += 1
+            st.rerun()
+
+        start = (st.session_state[page_key] - 1) * PAGE_SIZE
+        page_rows = rows[start: start + PAGE_SIZE]
+
+        for paper_id, code, year, file_name, uni_name, prog_name, uploaded_at, page_count, file_size_kb, pdf_title, pdf_date in page_rows:
+            on_disk = os.path.exists(os.path.join(UPLOAD_DIR, file_name))
+            with st.container(border=True):
+                h1, h2, h3 = st.columns([4, 2, 2], vertical_alignment="center")
+                meta_parts = []
+                if page_count:   meta_parts.append(f"{page_count} pages")
+                if file_size_kb: meta_parts.append(f"{file_size_kb:.0f} KB")
+                if pdf_date:     meta_parts.append(f"PDF date: {pdf_date}")
+                meta_str = " · ".join(meta_parts)
+                h1.markdown(
+                    f"**{code}** — {year}  \n"
+                    f"<span class='up-muted'>{escape(uni_name or '—')} · {escape(prog_name or '—')}</span>"
+                    + (f"<br><span class='up-muted'>{escape(meta_str)}</span>" if meta_str else ""),
+                    unsafe_allow_html=True,
+                )
+                caption_parts = ["✅ On disk" if on_disk else "❌ File missing"]
+                if uploaded_at: caption_parts.append(f"Uploaded {uploaded_at[:10]}")
+                if pdf_title:   caption_parts.append(f"“{pdf_title[:40]}”")
+                h2.caption("  \n".join(caption_parts))
+
+                edit_key = f"paper_edit_open_{paper_id}"
+                if h3.button("✏️ Edit / Delete", key=f"paper_edit_btn_{paper_id}", use_container_width=True):
+                    st.session_state[edit_key] = not st.session_state.get(edit_key, False)
+
+                if st.session_state.get(edit_key):
+                    with st.form(f"edit_paper_form_{paper_id}"):
+                        c1, c2 = st.columns(2)
+                        new_code = c1.text_input("Course code", value=code, key=f"ec_{paper_id}")
+                        new_year = c2.text_input("Exam year", value=year, key=f"ey_{paper_id}")
+                        col_save, col_del = st.columns(2)
+                        save = col_save.form_submit_button("💾 Save changes", type="primary", use_container_width=True)
+                        delete = col_del.form_submit_button("🗑 Delete paper", use_container_width=True)
+                        if save:
+                            if not new_code.strip() or not new_year.strip():
+                                st.error("Code and year are required.")
+                            else:
+                                db_write([("UPDATE papers SET course_code=?, year=? WHERE id=?",
+                                           (new_code.strip(), new_year.strip(), paper_id))])
+                                st.session_state.flash = f"Paper #{paper_id} updated."
+                                st.session_state[edit_key] = False
+                                st.rerun()
+                        if delete:
+                            db_write([("DELETE FROM papers WHERE id=?", (paper_id,))])
+                            path = os.path.join(UPLOAD_DIR, os.path.basename(file_name))
+                            if os.path.exists(path):
+                                os.remove(path)
+                            st.session_state.flash = f"Paper #{paper_id} deleted."
+                            st.session_state[edit_key] = False
+                            st.rerun()
+
+
+# ---------------------------------------------------------------------------
+# Admin: catalog editor (universities, colleges, schools, courses, units)
+# ---------------------------------------------------------------------------
+
+def _catalog_section(label, icon, rows, key_prefix, on_add, on_edit, on_delete, add_fields_fn, edit_fields_fn, duration=None):
+    """Generic reusable section: list existing items + add form + inline edit/delete."""
+    st.markdown(f"#### {icon} {label}s")
+    if not rows:
+        st.caption(f"No {label.lower()}s yet.")
+    for row_id, row_name, *rest in rows:
+        with st.container(border=True):
+            rc1, rc2 = st.columns([5, 2], vertical_alignment="center")
+            rc1.markdown(f"**{row_name}**" + (f" <span class='up-muted'>({rest[0]} yr)</span>" if rest else ""), unsafe_allow_html=True)
+            toggle_key = f"{key_prefix}_edit_{row_id}"
+            if rc2.button("✏️ Edit / 🗑 Delete", key=f"{key_prefix}_btn_{row_id}", use_container_width=True):
+                st.session_state[toggle_key] = not st.session_state.get(toggle_key, False)
+            if st.session_state.get(toggle_key):
+                with st.form(f"{key_prefix}_eform_{row_id}"):
+                    new_vals = edit_fields_fn(row_id, row_name, *rest)
+                    cs, cd = st.columns(2)
+                    do_save   = cs.form_submit_button("💾 Save", type="primary", use_container_width=True)
+                    do_delete = cd.form_submit_button("🗑 Delete", use_container_width=True)
+                    if do_save:
+                        on_edit(row_id, *new_vals)
+                        st.session_state.flash = f"{label} updated."
+                        st.session_state[toggle_key] = False
+                        st.rerun()
+                    if do_delete:
+                        on_delete(row_id)
+                        st.session_state.flash = f"{label} deleted."
+                        st.session_state[toggle_key] = False
+                        st.rerun()
+
+    with st.expander(f"➕ Add new {label.lower()}"):
+        with st.form(f"{key_prefix}_add_form", clear_on_submit=True):
+            new_vals = add_fields_fn()
+            if st.form_submit_button(f"Create {label}", type="primary"):
+                if new_vals and new_vals[0]:
+                    on_add(*new_vals)
+                    st.session_state.flash = f"{label} added."
+                    st.rerun()
+                else:
+                    st.error(f"Enter a name for the {label.lower()}.")
 
 
 def render_catalog_editor():
-    uni_id = select_by_id("University", get_universities_for_select(), "catalog_uni_select")
-    if not uni_id:
-        return
-    with st.form("add_college_form", clear_on_submit=True):
-        college_name = st.text_input("New College/Faculty Name")
-        if st.form_submit_button("Create College/Faculty"):
-            if college_name:
-                add_college(uni_id, college_name)
-                st.success(f"College/Faculty '{college_name}' added.")
-            else:
-                st.warning("Enter the college or faculty name.")
+    """Full CRUD catalog editor: university → college → school → course → course unit."""
+    # ── Level 0: Universities ──
+    uni_rows = get_universities_for_select()
+    _catalog_section(
+        "University", "🏛️", uni_rows, "cat_uni",
+        on_add    = lambda n, ac, loc, desc: add_university(n, ac, loc, desc),
+        on_edit   = lambda uid, n, ac, loc, desc: edit_university(uid, n, ac, loc, desc),
+        on_delete = delete_university,
+        add_fields_fn = lambda: (
+            st.text_input("University name"),
+            st.text_input("Acronym"),
+            st.text_input("Location"),
+            st.text_area("Description"),
+        ),
+        edit_fields_fn = lambda uid, name, *_: (
+            st.text_input("University name", value=name, key=f"eu_n_{uid}"),
+            st.text_input("Acronym", value=db_rows("SELECT acronym FROM universities WHERE id=?", (uid,))[0][0] or "", key=f"eu_ac_{uid}"),
+            st.text_input("Location", value=db_rows("SELECT location FROM universities WHERE id=?", (uid,))[0][0] or "", key=f"eu_loc_{uid}"),
+            st.text_area("Description", value=db_rows("SELECT description FROM universities WHERE id=?", (uid,))[0][0] or "", key=f"eu_desc_{uid}"),
+        ),
+    )
+    st.divider()
 
-    college_id = select_by_id("College / Faculty", get_colleges_for_select(uni_id), "catalog_college_select")
-    if not college_id:
+    # ── Level 1: Colleges ──
+    sel_uni = select_by_id("Select university to manage colleges", uni_rows, "cat_uni_sel")
+    if not sel_uni:
         return
-    with st.form("add_school_form", clear_on_submit=True):
-        school_name = st.text_input("New School/Department Name")
-        if st.form_submit_button("Create School/Department"):
-            if school_name:
-                add_school(college_id, school_name)
-                st.success(f"School '{school_name}' added.")
-            else:
-                st.warning("Enter the school or department name.")
+    college_rows = get_colleges_for_select(sel_uni)
+    _catalog_section(
+        "College / Faculty", "🏫", college_rows, f"cat_col_{sel_uni}",
+        on_add    = lambda n: add_college(sel_uni, n),
+        on_edit   = lambda cid, n: edit_college(cid, n),
+        on_delete = delete_college,
+        add_fields_fn  = lambda: (st.text_input("College / Faculty name"),),
+        edit_fields_fn = lambda cid, name, *_: (st.text_input("College / Faculty name", value=name, key=f"ec_n_{cid}"),),
+    )
+    st.divider()
 
-    school_id = select_by_id("School / Department", get_schools_for_select(college_id), "catalog_school_select")
-    if not school_id:
+    # ── Level 2: Schools ──
+    sel_col = select_by_id("Select college to manage schools", college_rows, f"cat_col_sel_{sel_uni}")
+    if not sel_col:
         return
-    with st.form("add_programme_form", clear_on_submit=True):
-        programme_name = st.text_input("New Course Name", placeholder="e.g. Bachelor of Science in Computer Science")
-        duration = st.number_input("Duration (years)", min_value=1, max_value=7, value=3)
-        if st.form_submit_button("Create Course"):
-            if programme_name:
-                add_programme(school_id, programme_name, int(duration))
-                st.success(f"Course '{programme_name}' added.")
-            else:
-                st.warning("Enter the course name.")
+    school_rows = get_schools_for_select(sel_col)
+    _catalog_section(
+        "School / Department", "🏫", school_rows, f"cat_sch_{sel_col}",
+        on_add    = lambda n: add_school(sel_col, n),
+        on_edit   = lambda sid, n: edit_school(sid, n),
+        on_delete = delete_school,
+        add_fields_fn  = lambda: (st.text_input("School / Department name"),),
+        edit_fields_fn = lambda sid, name, *_: (st.text_input("School / Department name", value=name, key=f"es_n_{sid}"),),
+    )
+    st.divider()
 
-    programme_rows = get_programmes_for_select(school_id)
-    programme_id = select_by_id("Course", programme_rows, "catalog_programme_select")
-    if not programme_id:
+    # ── Level 3: Programmes ──
+    sel_sch = select_by_id("Select school to manage programmes", school_rows, f"cat_sch_sel_{sel_col}")
+    if not sel_sch:
         return
-    duration = next(row[2] for row in programme_rows if row[0] == programme_id)
-    with st.form("add_course_form", clear_on_submit=True):
-        course_code = st.text_input("Course Unit Code")
-        course_title = st.text_input("Course Unit Title")
-        cols = st.columns(3)
-        course_credits = cols[0].number_input("Credits", min_value=0, value=3)
-        year_of_study = cols[1].selectbox("Year of study", list(range(1, duration + 1)))
-        semester = cols[2].selectbox("Semester", [1, 2, 3], format_func=semester_label)
-        if st.form_submit_button("Create Course Unit"):
-            if course_code and course_title:
-                add_course_unit(programme_id, course_code.strip(), course_title.strip(), int(course_credits), year_of_study, semester)
-                st.success(f"Course unit '{course_code}' added to Year {year_of_study}, {semester_label(semester)}.")
+    prog_rows = get_programmes_for_select(sel_sch)
+    _catalog_section(
+        "Programme / Course", "📚", prog_rows, f"cat_prog_{sel_sch}",
+        on_add    = lambda n, d: add_programme(sel_sch, n, int(d)),
+        on_edit   = lambda pid, n, d: edit_programme(pid, n, int(d)),
+        on_delete = delete_programme,
+        add_fields_fn = lambda: (
+            st.text_input("Programme name", placeholder="e.g. Bachelor of Science in Computer Science"),
+            st.number_input("Duration (years)", min_value=1, max_value=7, value=3),
+        ),
+        edit_fields_fn = lambda pid, name, dur, *_: (
+            st.text_input("Programme name", value=name, key=f"ep_n_{pid}"),
+            st.number_input("Duration (years)", min_value=1, max_value=7, value=int(dur or 3), key=f"ep_d_{pid}"),
+        ),
+    )
+    st.divider()
+
+    # ── Level 4: Course units ──
+    sel_prog = select_by_id("Select programme to manage course units", prog_rows, f"cat_prog_sel_{sel_sch}")
+    if not sel_prog:
+        return
+    duration = next((r[2] for r in prog_rows if r[0] == sel_prog), 3) or 3
+    unit_rows = db_rows(
+        "SELECT id, code, name, credits, year_of_study, semester FROM course_units WHERE programme_id=? ORDER BY year_of_study, semester, code",
+        (sel_prog,)
+    )
+    st.markdown("#### 📖 Course Units")
+    if not unit_rows:
+        st.caption("No course units yet.")
+    for uid, code, name, credits, year, sem in unit_rows:
+        with st.container(border=True):
+            uc1, uc2 = st.columns([5, 2], vertical_alignment="center")
+            uc1.markdown(
+                f'<span class="up-code">{escape(code)}</span> <b>{escape(name)}</b>  '
+                f'<span class="up-muted">{credits} cr · Year {year} · {semester_label(sem)}</span>',
+                unsafe_allow_html=True,
+            )
+            toggle_key = f"cu_edit_{uid}"
+            if uc2.button("✏️ Edit / 🗑 Delete", key=f"cu_btn_{uid}", use_container_width=True):
+                st.session_state[toggle_key] = not st.session_state.get(toggle_key, False)
+            if st.session_state.get(toggle_key):
+                with st.form(f"cu_eform_{uid}"):
+                    r1c1, r1c2 = st.columns(2)
+                    new_code  = r1c1.text_input("Code",  value=code,  key=f"cu_code_{uid}")
+                    new_name  = r1c2.text_input("Title", value=name,  key=f"cu_name_{uid}")
+                    r2c1, r2c2, r2c3 = st.columns(3)
+                    new_cred  = r2c1.number_input("Credits", min_value=0, value=int(credits or 3), key=f"cu_cr_{uid}")
+                    new_year  = r2c2.selectbox("Year", list(range(1, duration + 1)), index=min(int(year or 1)-1, duration-1), key=f"cu_yr_{uid}")
+                    new_sem   = r2c3.selectbox("Semester", [1, 2, 3], index=[1,2,3].index(int(sem or 1)), format_func=semester_label, key=f"cu_sem_{uid}")
+                    cs, cd = st.columns(2)
+                    if cs.form_submit_button("💾 Save", type="primary", use_container_width=True):
+                        edit_course_unit(uid, new_code.strip(), new_name.strip(), int(new_cred), new_year, new_sem)
+                        st.session_state.flash = f"Course unit {new_code} saved."
+                        st.session_state[toggle_key] = False
+                        st.rerun()
+                    if cd.form_submit_button("🗑 Delete", use_container_width=True):
+                        delete_course_unit(uid)
+                        st.session_state.flash = f"Course unit {code} deleted."
+                        st.session_state[toggle_key] = False
+                        st.rerun()
+
+    with st.expander("➕ Add new course unit"):
+        with st.form("add_cu_form", clear_on_submit=True):
+            ac1, ac2 = st.columns(2)
+            new_code  = ac1.text_input("Course unit code", placeholder="e.g. CSC2107")
+            new_title = ac2.text_input("Title", placeholder="e.g. Database Management Systems")
+            bc1, bc2, bc3 = st.columns(3)
+            new_cred  = bc1.number_input("Credits", min_value=0, value=3)
+            new_year  = bc2.selectbox("Year of study", list(range(1, duration + 1)))
+            new_sem   = bc3.selectbox("Semester", [1, 2, 3], format_func=semester_label)
+            if st.form_submit_button("Add course unit", type="primary"):
+                if new_code.strip() and new_title.strip():
+                    add_course_unit(sel_prog, new_code.strip(), new_title.strip(), int(new_cred), new_year, new_sem)
+                    st.session_state.flash = f"Course unit {new_code} added."
+                    st.rerun()
+                else:
+                    st.error("Code and title are required.")
+
+
+# ---------------------------------------------------------------------------
+# Admin: main dashboard
+# ---------------------------------------------------------------------------
+
+def export_csv(rows, headers):
+    """Return rows as a UTF-8 CSV bytes object."""
+    import csv, io
+    buf = io.StringIO()
+    w = csv.writer(buf)
+    w.writerow(headers)
+    w.writerows(rows)
+    return buf.getvalue().encode()
+
+
+def render_export_reports():
+    st.markdown("#### Export reports")
+    st.caption("Download as CSV or Excel (.xlsx).")
+
+    col1, col2 = st.columns(2)
+
+    with col1.container(border=True):
+        st.markdown("**Students report**")
+        st.caption("All registered students with reg number, phone, university, college and role.")
+        if st.button("Prepare students export", key="exp_students"):
+            hdrs = ["Email", "Student No.", "Phone", "Full Name", "Programme", "Year", "Verified", "University", "College", "Role", "Registered At"]
+            rows = db_rows(
+                """SELECT u.email, u.student_number, u.phone, u.full_name,
+                          u.programme, u.year_of_study, u.verified,
+                          univ.name, c.name, u.role, u.registered_at
+                   FROM users u
+                   LEFT JOIN universities univ ON univ.slug = u.university_slug
+                   LEFT JOIN colleges c ON c.id = u.college_id
+                   WHERE u.email != ?
+                   ORDER BY u.email""",
+                (ADMIN_EMAIL,)
+            )
+            bc1, bc2 = st.columns(2)
+            bc1.download_button("⬇️ CSV", data=export_csv(rows, hdrs),
+                file_name=f"students_{datetime.now():%Y-%m-%d}.csv", mime="text/csv", on_click="ignore")
+            bc2.download_button("⬇️ Excel", data=_to_excel(rows, hdrs),
+                file_name=f"students_{datetime.now():%Y-%m-%d}.xlsx",
+                mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", on_click="ignore")
+
+    with col2.container(border=True):
+        st.markdown("**Payments / Downloads report**")
+        st.caption("Every payment record with student, course, amount and reference.")
+        if st.button("Prepare payments export", key="exp_payments"):
+            hdrs = ["Date", "Student", "University", "College", "School", "Course Code", "Course Name", "Amount (UGX)", "Reference", "Phone"]
+            rows = db_rows(
+                "SELECT downloaded_at, email, university, college, school, course_code, course_name, amount, payment_reference, phone FROM downloads ORDER BY downloaded_at DESC"
+            )
+            bc1, bc2 = st.columns(2)
+            bc1.download_button("⬇️ CSV", data=export_csv(rows, hdrs),
+                file_name=f"payments_{datetime.now():%Y-%m-%d}.csv", mime="text/csv", on_click="ignore")
+            bc2.download_button("⬇️ Excel", data=_to_excel(rows, hdrs),
+                file_name=f"payments_{datetime.now():%Y-%m-%d}.xlsx",
+                mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", on_click="ignore")
+
+    col3, col4 = st.columns(2)
+
+    with col3.container(border=True):
+        st.markdown("**Papers report**")
+        st.caption("All uploaded papers with university, college, course code and exam year.")
+        if st.button("Prepare papers export", key="exp_papers"):
+            hdrs = ["ID", "Course Code", "Exam Year", "File", "University", "College", "School", "Programme", "Uploaded At"]
+            rows = db_rows(
+                """SELECT p.id, p.course_code, p.year, p.file_name,
+                          u.name, c.name, s.name, prog.name, p.uploaded_at
+                   FROM papers p
+                   LEFT JOIN course_units cu ON cu.id = p.course_unit_id
+                   LEFT JOIN programmes prog ON prog.id = cu.programme_id
+                   LEFT JOIN schools s ON s.id = prog.school_id
+                   LEFT JOIN colleges c ON c.id = s.college_id
+                   LEFT JOIN universities u ON u.id = c.university_id
+                   ORDER BY p.id DESC"""
+            )
+            bc1, bc2 = st.columns(2)
+            bc1.download_button("⬇️ CSV", data=export_csv(rows, hdrs),
+                file_name=f"papers_{datetime.now():%Y-%m-%d}.csv", mime="text/csv", on_click="ignore")
+            bc2.download_button("⬇️ Excel", data=_to_excel(rows, hdrs),
+                file_name=f"papers_{datetime.now():%Y-%m-%d}.xlsx",
+                mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", on_click="ignore")
+
+    with col4.container(border=True):
+        st.markdown("**Revenue summary**")
+        st.caption("Total revenue grouped by university and college.")
+        if st.button("Prepare revenue export", key="exp_revenue"):
+            hdrs = ["University", "College", "Sales", "Revenue (UGX)"]
+            rows = db_rows(
+                "SELECT university, college, COUNT(*) AS sales, SUM(amount) AS revenue"
+                " FROM downloads GROUP BY university, college ORDER BY revenue DESC"
+            )
+            bc1, bc2 = st.columns(2)
+            bc1.download_button("⬇️ CSV", data=export_csv(rows, hdrs),
+                file_name=f"revenue_{datetime.now():%Y-%m-%d}.csv", mime="text/csv", on_click="ignore")
+            bc2.download_button("⬇️ Excel", data=_to_excel(rows, hdrs),
+                file_name=f"revenue_{datetime.now():%Y-%m-%d}.xlsx",
+                mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", on_click="ignore")
+
+
+def render_catalog_sync():
+    """Sync / Import tab — merge from source file or upload a JSON structure."""
+    st.markdown("#### Sync catalog from built-in source file")
+    st.info(
+        "This merges the university/college/school/course structure from the bundled source file "
+        "(`lib/UNIVERSITIES QNBANK.py`) into the database. "
+        "**New items are added; existing items are updated; nothing is deleted.** "
+        "Papers and admin-added entries are preserved.",
+        icon="ℹ️",
+    )
+
+    # Dry-run preview
+    if st.button("🔍 Preview changes (dry run)", key="catalog_dry_run"):
+        conn = get_db_connection()
+        cursor = conn.cursor()
+        # Count what's already in DB
+        db_unis   = {r[0] for r in cursor.execute("SELECT slug FROM universities").fetchall()}
+        db_cols   = {(r[0], r[1]) for r in cursor.execute("SELECT university_id, name FROM colleges").fetchall()}
+        db_schs   = {(r[0], r[1]) for r in cursor.execute("SELECT college_id, name FROM schools").fetchall()}
+        db_units  = {(r[0], r[1]) for r in cursor.execute("SELECT programme_id, code FROM course_units").fetchall()}
+        conn.close()
+        source = CATALOG_SOURCE.build_catalog()
+        new_unis_list, new_units_list = [], []
+        for u in source:
+            if u["slug"] not in db_unis:
+                new_unis_list.append(u["name"])
+            for _, _, prog in all_programmes(u):
+                for unit in prog["course_units"]:
+                    pass  # would need prog_id mapping for full preview
+        updated_unis = [u["name"] for u in source if u["slug"] in db_unis]
+        new_unis_count = len([u for u in source if u["slug"] not in db_unis])
+        st.markdown(
+            f"**{new_unis_count} new universities** will be added.  \n"
+            f"**{len(updated_unis)} universities** will have their metadata updated.  \n"
+            f"**0 entries will be deleted.**"
+        )
+        if new_unis_list:
+            st.markdown("New universities: " + ", ".join(new_unis_list))
+
+    if st.button("✅ Run sync now", type="primary", key="catalog_sync_run"):
+        conn = get_db_connection()
+        cursor = conn.cursor()
+        counts = merge_catalog_from_source(cursor)
+        conn.execute(
+            "INSERT OR REPLACE INTO meta (key, value) VALUES ('catalog_version', ?)",
+            (str(CATALOG_VERSION),),
+        )
+        conn.commit()
+        conn.close()
+        audit_log(st.session_state.current_user, "catalog_sync",
+                  f"+unis={counts['universities']} +cols={counts['colleges']} "
+                  f"+schs={counts['schools']} +progs={counts['programmes']} +units={counts['course_units']}")
+        st.success(
+            f"Sync complete — "
+            f"**{counts['universities']}** new universities, "
+            f"**{counts['colleges']}** new colleges, "
+            f"**{counts['schools']}** new schools, "
+            f"**{counts['programmes']}** new programmes, "
+            f"**{counts['course_units']}** new course units added."
+        )
+        st.cache_data.clear()
+
+    st.divider()
+    st.markdown("#### Import academic structure from JSON")
+    st.caption(
+        "Upload a JSON file in the same format as `build_catalog()` output "
+        "(a list of university objects with nested colleges → schools → course units). "
+        "This is useful when Makerere or another university publishes a new academic structure."
+    )
+
+    if st.button("📥 Show expected JSON format", key="show_json_fmt"):
+        st.code(
+            '''[
+  {
+    "slug": "makerere-university",
+    "name": "Makerere University",
+    "acronym": "MAK",
+    "location": "Kampala",
+    "description": "...",
+    "colleges": [
+      {
+        "name": "College of Computing and Information Sciences",
+        "schools": [
+          {
+            "name": "School of Computing and Informatics Technology",
+            "units": [
+              {"code": "BIT1101", "title": "Introduction to Computing", "credits": 3, "year": 1, "semester": 1}
+            ]
+          }
+        ]
+      }
+    ]
+  }
+]''',
+            language="json",
+        )
+
+    json_file = st.file_uploader("Upload JSON structure file", type=["json"], key="catalog_json_upload")
+    if json_file:
+        try:
+            raw = json.loads(json_file.read().decode("utf-8"))
+            if not isinstance(raw, list):
+                st.error("JSON must be a list of university objects.")
             else:
-                st.warning("Enter both a course code and title.")
+                st.success(f"File parsed — {len(raw)} universities found. Click Import to merge.")
+                if st.button("🚀 Import JSON into catalog", type="primary", key="catalog_json_import"):
+                    conn = get_db_connection()
+                    cursor = conn.cursor()
+                    counts = merge_catalog_from_source(cursor, source=raw)
+                    conn.commit()
+                    conn.close()
+                    audit_log(st.session_state.current_user, "catalog_json_import",
+                              f"file={json_file.name} +unis={counts['universities']} +units={counts['course_units']}")
+                    st.success(
+                        f"Import complete — "
+                        f"**{counts['universities']}** new universities, "
+                        f"**{counts['colleges']}** new colleges, "
+                        f"**{counts['schools']}** new schools, "
+                        f"**{counts['course_units']}** new course units."
+                    )
+                    st.cache_data.clear()
+        except (json.JSONDecodeError, UnicodeDecodeError) as exc:
+            st.error(f"Could not parse JSON: {exc}")
+
+    st.divider()
+    st.markdown("#### Export current catalog as JSON")
+    st.caption("Download the full database catalog as JSON for backup or editing.")
+    if st.button("📤 Export catalog JSON", key="catalog_export_json"):
+        catalog = load_catalog()
+        # Strip internal DB ids before export
+        def clean(obj):
+            skip = {"id", "university_id", "college_id", "school_id", "programme_id"}
+            if isinstance(obj, dict):
+                return {k: clean(v) for k, v in obj.items() if k not in skip}
+            if isinstance(obj, list):
+                return [clean(i) for i in obj]
+            return obj
+        data = json.dumps(clean(catalog), indent=2, ensure_ascii=False).encode("utf-8")
+        st.download_button(
+            "⬇️ Download catalog.json", data=data,
+            file_name=f"catalog_{datetime.now():%Y-%m-%d}.json", mime="application/json",
+        )
+
+
+def render_admin_notifications():
+    st.markdown("#### Send a Notification")
+    with st.form("send_notif_form", clear_on_submit=True):
+        target = st.radio("Send to", ["All students", "One student"], horizontal=True, key="notif_target")
+        to_email = None
+        if target == "One student":
+            to_email = st.text_input("Student email")
+        title = st.text_input("Title", max_chars=120)
+        body  = st.text_area("Message body")
+        if st.form_submit_button("Send", type="primary"):
+            if not title.strip():
+                st.error("Title is required.")
+            else:
+                recipient = to_email.strip() if (target == "One student" and to_email) else None
+                add_notification(recipient, title.strip(), body.strip())
+                audit_log(st.session_state.current_user, "send_notification",
+                          f"to={'all' if recipient is None else recipient} title={title[:60]}")
+                st.success("Notification sent.")
+    st.divider()
+    st.markdown("#### Recent Notifications Sent")
+    rows = db_rows(
+        "SELECT id, COALESCE(to_email,'[all students]'), title, created_at FROM notifications ORDER BY created_at DESC LIMIT 50"
+    )
+    if rows:
+        import pandas as pd
+        df = pd.DataFrame(rows, columns=["ID", "Recipient", "Title", "Sent At"])
+        st.dataframe(df, use_container_width=True, hide_index=True)
+    else:
+        st.info("No notifications sent yet.")
+
+
+def render_audit_log():
+    st.markdown("#### Admin Activity Log")
+    srch = st.text_input("Search audit log", placeholder="actor, action or detail…", key="audit_search")
+    logs = get_audit_logs(limit=300, search=srch.strip())
+    if not logs:
+        st.info("No audit entries yet." if not srch else "No results for that search.")
+        return
+    import pandas as pd
+    df = pd.DataFrame(
+        [(l["created_at"][:16], l["actor"], l["action"], l["detail"] or "") for l in logs],
+        columns=["Time", "Actor", "Action", "Detail"],
+    )
+    st.dataframe(df, use_container_width=True, hide_index=True)
+    xlsx = _to_excel(df.values.tolist(), list(df.columns))
+    st.download_button("⬇️ Export audit log (.xlsx)", data=xlsx,
+                       file_name=f"audit_log_{datetime.now():%Y-%m-%d}.xlsx",
+                       mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")
+
+
+def render_analytics_tab():
+    import pandas as pd
+    import altair as alt
+    from datetime import datetime, timedelta
+
+    st.markdown("#### Analytics Dashboard")
+
+    # ── KPI row (today vs yesterday) ─────────────────────────────────────────
+    today = datetime.utcnow().strftime("%Y-%m-%d")
+    yest  = (datetime.utcnow() - timedelta(days=1)).strftime("%Y-%m-%d")
+
+    def day_count(table, date_col, day):
+        rows = db_rows(f"SELECT COUNT(*) FROM {table} WHERE date({date_col}) = ?", (day,))
+        return rows[0][0] if rows else 0
+
+    def day_sum(col, day):
+        rows = db_rows(f"SELECT COALESCE(SUM({col}),0) FROM downloads WHERE date(downloaded_at) = ?", (day,))
+        return rows[0][0] if rows else 0
+
+    dl_today   = day_count("downloads", "downloaded_at", today)
+    dl_yest    = day_count("downloads", "downloaded_at", yest)
+    rev_today  = day_sum("amount", today)
+    rev_yest   = day_sum("amount", yest)
+    reg_today  = day_count("users", "registered_at", today)
+    reg_yest   = day_count("users", "registered_at", yest)
+
+    kc = st.columns(3)
+    kc[0].metric("Downloads today",       dl_today,            delta=dl_today - dl_yest)
+    kc[1].metric("Revenue today (UGX)",   f"{rev_today:,.0f}", delta=f"{rev_today - rev_yest:+,.0f}")
+    kc[2].metric("New registrations today", reg_today,         delta=reg_today - reg_yest)
+    st.divider()
+
+    # ── Downloads & revenue per day (last 30 days) ────────────────────────────
+    rows_30 = db_rows(
+        "SELECT date(downloaded_at) as day, COUNT(*) as downloads, COALESCE(SUM(amount),0) as revenue"
+        " FROM downloads WHERE downloaded_at >= date('now','-30 days')"
+        " GROUP BY day ORDER BY day"
+    )
+    if rows_30:
+        df30 = pd.DataFrame(rows_30, columns=["day", "downloads", "revenue"])
+        df30["day"] = pd.to_datetime(df30["day"])
+        col_dl, col_rev = st.columns(2)
+        with col_dl:
+            st.markdown("**Downloads per day — last 30 days**")
+            ch = (
+                alt.Chart(df30)
+                .mark_area(
+                    line={"color": "var(--up-primary, #C00000)", "strokeWidth": 2},
+                    color=alt.Gradient(
+                        gradient="linear",
+                        stops=[
+                            alt.GradientStop(color="rgba(192,0,0,0.6)", offset=0),
+                            alt.GradientStop(color="rgba(192,0,0,0.05)", offset=1),
+                        ],
+                        x1=0, x2=0, y1=1, y2=0,
+                    ),
+                )
+                .encode(
+                    x=alt.X("day:T", title=None, axis=alt.Axis(format="%b %d", labelAngle=-45)),
+                    y=alt.Y("downloads:Q", title="Downloads"),
+                    tooltip=[alt.Tooltip("day:T", title="Date", format="%b %d"), alt.Tooltip("downloads:Q", title="Downloads")],
+                )
+                .properties(height=200)
+            )
+            st.altair_chart(ch, use_container_width=True)
+        with col_rev:
+            st.markdown("**Revenue per day (UGX) — last 30 days**")
+            ch2 = (
+                alt.Chart(df30)
+                .mark_bar(cornerRadiusTopLeft=4, cornerRadiusTopRight=4, color="#C00000")
+                .encode(
+                    x=alt.X("day:T", title=None, axis=alt.Axis(format="%b %d", labelAngle=-45)),
+                    y=alt.Y("revenue:Q", title="Revenue (UGX)"),
+                    tooltip=[alt.Tooltip("day:T", title="Date", format="%b %d"), alt.Tooltip("revenue:Q", title="Revenue (UGX)", format=",.0f")],
+                )
+                .properties(height=200)
+            )
+            st.altair_chart(ch2, use_container_width=True)
+    else:
+        st.info("No download data yet — charts will appear once students start downloading papers.")
+
+    # ── New registrations per day ─────────────────────────────────────────────
+    reg_rows = db_rows(
+        "SELECT date(registered_at) as day, COUNT(*) as regs"
+        " FROM users WHERE registered_at IS NOT NULL AND registered_at >= date('now','-30 days')"
+        " GROUP BY day ORDER BY day"
+    )
+    if reg_rows:
+        df_reg = pd.DataFrame(reg_rows, columns=["day", "regs"])
+        df_reg["day"] = pd.to_datetime(df_reg["day"])
+        st.markdown("**New registrations per day — last 30 days**")
+        ch_reg = (
+            alt.Chart(df_reg)
+            .mark_bar(cornerRadiusTopLeft=4, cornerRadiusTopRight=4, color="#2255aa")
+            .encode(
+                x=alt.X("day:T", title=None, axis=alt.Axis(format="%b %d", labelAngle=-45)),
+                y=alt.Y("regs:Q", title="New students"),
+                tooltip=[alt.Tooltip("day:T", title="Date", format="%b %d"), alt.Tooltip("regs:Q", title="Registrations")],
+            )
+            .properties(height=160)
+        )
+        st.altair_chart(ch_reg, use_container_width=True)
+
+    st.divider()
+
+    # ── Most downloaded courses & by university ───────────────────────────────
+    course_rows = db_rows(
+        "SELECT COALESCE(NULLIF(d.course_name,''), p.course_code, 'Unknown') as course,"
+        "       COUNT(*) as cnt"
+        " FROM downloads d LEFT JOIN papers p ON p.id = d.paper_id"
+        " GROUP BY course ORDER BY cnt DESC LIMIT 12"
+    )
+    uni_rows = db_rows(
+        "SELECT COALESCE(NULLIF(university,''), 'Unknown') as uni, COUNT(*) as cnt"
+        " FROM downloads GROUP BY uni ORDER BY cnt DESC LIMIT 10"
+    )
+    col_c, col_u = st.columns(2)
+    if course_rows:
+        with col_c:
+            st.markdown("**Most downloaded courses**")
+            dfc = pd.DataFrame(course_rows, columns=["course", "downloads"])
+            ch_c = (
+                alt.Chart(dfc)
+                .mark_bar(cornerRadiusTopRight=4, cornerRadiusBottomRight=4, color="#C00000")
+                .encode(
+                    y=alt.Y("course:N", sort="-x", title=None),
+                    x=alt.X("downloads:Q", title="Downloads"),
+                    tooltip=["course:N", "downloads:Q"],
+                )
+                .properties(height=max(180, len(course_rows) * 26))
+            )
+            st.altair_chart(ch_c, use_container_width=True)
+    if uni_rows:
+        with col_u:
+            st.markdown("**Downloads by university**")
+            dfu = pd.DataFrame(uni_rows, columns=["university", "downloads"])
+            ch_u = (
+                alt.Chart(dfu)
+                .mark_bar(cornerRadiusTopRight=4, cornerRadiusBottomRight=4, color="#336699")
+                .encode(
+                    y=alt.Y("university:N", sort="-x", title=None),
+                    x=alt.X("downloads:Q", title="Downloads"),
+                    tooltip=["university:N", "downloads:Q"],
+                )
+                .properties(height=max(180, len(uni_rows) * 26))
+            )
+            st.altair_chart(ch_u, use_container_width=True)
+
+    st.divider()
+
+    # ── Most active students ──────────────────────────────────────────────────
+    student_rows = db_rows(
+        "SELECT d.email, COUNT(*) as downloads, COALESCE(SUM(d.amount),0) as spent,"
+        "       MAX(d.downloaded_at) as last_active"
+        " FROM downloads d GROUP BY d.email ORDER BY downloads DESC LIMIT 15"
+    )
+    if student_rows:
+        st.markdown("**Most active students**")
+        df_s = pd.DataFrame(student_rows, columns=["Email", "Downloads", "Total Spent (UGX)", "Last Active"])
+        df_s["Total Spent (UGX)"] = df_s["Total Spent (UGX)"].map(lambda x: f"{x:,.0f}")
+        df_s["Last Active"] = pd.to_datetime(df_s["Last Active"]).dt.strftime("%Y-%m-%d %H:%M")
+        st.dataframe(df_s, use_container_width=True, hide_index=True)
+
+
+def render_admin_upload():
+    hero("Admin Dashboard", "Manage papers, catalog, students, payments and backups.", compact=True)
+
+    # Quick stats bar
+    catalog = load_catalog()
+    programmes = [p for u in catalog for _, _, p in all_programmes(u)]
+    total_papers  = db_rows("SELECT COUNT(*) FROM papers")[0][0]
+    total_users   = db_rows("SELECT COUNT(*) FROM users")[0][0]
+    total_revenue = db_rows("SELECT COALESCE(SUM(amount),0) FROM downloads")[0][0]
+    total_payments = db_rows("SELECT COUNT(*) FROM downloads")[0][0]
+    mc = st.columns(5)
+    mc[0].metric("Universities",  len(catalog))
+    mc[1].metric("Papers",        f"{total_papers:,}")
+    mc[2].metric("Students",      f"{total_users:,}")
+    mc[3].metric("Payments",      f"{total_payments:,}")
+    mc[4].metric("Revenue",       format_price(total_revenue))
+    st.divider()
+
+    analytics_tab, papers_tab, catalog_tab, students_tab, downloads_tab, reports_tab, notif_tab, audit_tab, backup_tab = st.tabs(
+        ["📈 Analytics", "📄 Papers", "🗂️ Catalog", "👥 Students", "💳 Downloads", "📊 Reports", "🔔 Notifications", "🔍 Audit Log", "💾 Backup"]
+    )
+
+    with analytics_tab:
+        render_analytics_tab()
+
+    with papers_tab:
+        render_admin_papers_tab()
+
+    with catalog_tab:
+        cat_add_tab, cat_edit_tab, cat_sync_tab = st.tabs(["➕ Add College / School", "✏️ Edit Catalog", "🔄 Sync / Import"])
+        with cat_add_tab:
+            st.markdown("#### Add a College or School to an existing university")
+            uni_rows = get_universities_for_select()
+            add_uni_sel = select_by_id("University", uni_rows, "quick_add_uni_sel")
+            if add_uni_sel:
+                ca, cb = st.columns(2)
+                with ca.form("quick_add_college", clear_on_submit=True):
+                    st.markdown("**Add College / Faculty**")
+                    cname = st.text_input("College / Faculty name")
+                    if st.form_submit_button("Add College", type="primary"):
+                        if cname.strip():
+                            add_college(add_uni_sel, cname.strip())
+                            st.session_state.flash = f"College '{cname}' added."
+                            st.rerun()
+                        else:
+                            st.error("Enter a name.")
+                col_rows = get_colleges_for_select(add_uni_sel)
+                add_col_sel = select_by_id("College (to add school under)", col_rows, "quick_add_col_sel")
+                if add_col_sel:
+                    with cb.form("quick_add_school", clear_on_submit=True):
+                        st.markdown("**Add School / Department**")
+                        sname = st.text_input("School / Department name")
+                        if st.form_submit_button("Add School", type="primary"):
+                            if sname.strip():
+                                add_school(add_col_sel, sname.strip())
+                                st.session_state.flash = f"School '{sname}' added."
+                                st.rerun()
+                            else:
+                                st.error("Enter a name.")
+        with cat_edit_tab:
+            st.caption("Full hierarchy editor — add, edit or delete universities, colleges, schools, courses and course units.")
+            render_catalog_editor()
+
+        with cat_sync_tab:
+            render_catalog_sync()
+
+    with students_tab:
+        render_db_users()
+
+    with downloads_tab:
+        render_admin_payments()
+        st.divider()
+        render_db_payments()
+
+    with reports_tab:
+        render_export_reports()
+
+    with notif_tab:
+        render_admin_notifications()
+
+    with audit_tab:
+        render_audit_log()
+
+    with backup_tab:
+        render_db_backup()
 
 
 # ---------------------------------------------------------------------------
@@ -2271,6 +3820,8 @@ def render_verification_screen(email):
 def leave_password_reset():
     st.session_state.reset_mode = False
     st.session_state.reset_email = None
+    st.session_state.reset_step = 1
+    st.session_state.reset_otp_verified = False
     st.session_state.dev_code = None
     st.rerun()
 
@@ -2286,54 +3837,185 @@ def send_reset_code(email, channel):
     st.rerun()
 
 
+def _reset_stepper(current):
+    """Render a 3-step progress bar for the reset flow."""
+    labels = ["Forgot password", "Enter OTP", "Reset password"]
+    cols = st.columns(3)
+    for i, (col, label) in enumerate(zip(cols, labels), start=1):
+        done   = i < current
+        active = i == current
+        if done:
+            colour, icon = "#009900", "✓"
+        elif active:
+            colour, icon = "#C00000", str(i)
+        else:
+            colour, icon = "#aaaaaa", str(i)
+        col.markdown(
+            f"""<div style="display:flex;align-items:center;gap:8px;padding:6px 0;">
+              <div style="width:28px;height:28px;border-radius:50%;background:{colour};
+                color:#fff;font-weight:700;font-size:.85rem;display:flex;
+                align-items:center;justify-content:center;flex-shrink:0;">{icon}</div>
+              <span style="font-size:.88rem;font-weight:{'700' if active else '400'};
+                color:{colour};">{label}</span></div>""",
+            unsafe_allow_html=True,
+        )
+    st.divider()
+
+
 def render_password_reset_screen():
-    st.subheader("Reset your password")
-    email = st.session_state.reset_email
-    if not email:
-        st.write("Enter the email address of your account and we will send you a code to reset your password.")
+    step  = st.session_state.get("reset_step", 1)
+    email = st.session_state.get("reset_email")
+
+    # ── Step 1: Forgot password — collect email ──────────────────────────
+    if step == 1:
+        _reset_stepper(1)
+        st.markdown("### Forgot your password?")
+        st.write("Enter your email address and we will send you a one-time code to reset your password.")
         with st.form("forgot_password_form"):
-            entered = st.text_input("Email Address", placeholder="student@example.com").strip().lower()
-            channel = st.radio("Send the code by", ["Email", "SMS"], horizontal=True)
-            if st.form_submit_button("Send reset code"):
+            entered = st.text_input("Email address", placeholder="student@example.com").strip().lower()
+            available = []
+            if email_delivery_configured() or dev_mode():
+                available.append("Email")
+            if sms_delivery_configured() or dev_mode():
+                available.append("SMS")
+            channel = st.radio(
+                "Send my OTP by",
+                available if available else ["Email"],
+                horizontal=True,
+            )
+            submitted = st.form_submit_button("Send OTP →", type="primary", width="stretch")
+            if submitted:
                 if not EMAIL_PATTERN.match(entered):
-                    st.error("Enter a valid email address.")
+                    st.error("Enter a valid email address, e.g. student@example.com.")
                 elif entered == ADMIN_EMAIL:
                     st.error("The admin password cannot be reset here.")
                 else:
-                    send_reset_code(entered, channel.lower())
-        if st.button("Back to sign in"):
-            leave_password_reset()
-        return
+                    ok, message, shown_code = issue_verification_code(entered, channel.lower(), purpose="reset")
+                    if ok:
+                        st.session_state.reset_email = entered
+                        st.session_state.reset_step  = 2
+                        st.session_state.dev_code    = shown_code
+                        st.session_state.auth_notice = message
+                    else:
+                        st.error(message)
+                    st.rerun()
+        st.button("← Back to sign in", type="tertiary", on_click=leave_password_reset)
 
-    st.write(f"Enter the 6-digit code sent for **{email}** and choose a new password. Codes expire after {CODE_TTL_SECONDS // 60} minutes.")
-    if st.session_state.get("dev_code"):
-        st.info(
-            f"Development mode: no email or SMS provider is configured, so the code is shown here: **{st.session_state.dev_code}**"
-        )
-    with st.form("reset_password_form"):
-        code = st.text_input("Reset code", max_chars=6)
-        password = st.text_input("New password (at least 8 characters)", type="password")
-        confirm = st.text_input("Confirm new password", type="password")
-        if st.form_submit_button("Reset password"):
-            if len(password) < 8:
-                st.error("Password must be at least 8 characters.")
-            elif password != confirm:
-                st.error("Passwords do not match.")
-            else:
-                ok, message = confirm_verification_code(email, code, new_password=password)
-                if ok:
-                    st.session_state.auth_notice = message
-                    leave_password_reset()
+    # ── Step 2: Enter OTP ────────────────────────────────────────────────
+    elif step == 2 and email:
+        _reset_stepper(2)
+        st.markdown("### Enter your OTP")
+        st.write(f"A 6-digit code was sent to **{email}**. It expires in {CODE_TTL_SECONDS // 60} minutes.")
+        if st.session_state.get("dev_code"):
+            st.info(f"Development mode — OTP: **{st.session_state.dev_code}**")
+        with st.form("otp_form"):
+            code = st.text_input("6-digit OTP", max_chars=6, placeholder="______")
+            submitted = st.form_submit_button("Verify OTP →", type="primary", width="stretch")
+            if submitted:
+                # Peek at the code without consuming it (we consume it on password set)
+                conn = get_db_connection()
+                row = conn.execute(
+                    "SELECT code_hash, expires_at, attempts FROM verification_codes WHERE email = ?", (email,)
+                ).fetchone()
+                conn.close()
+                if not row:
+                    st.error("Code not found or already used. Request a new one.")
+                elif time.time() > row[1]:
+                    st.error("This code has expired. Request a new one.")
+                elif row[2] >= 5:
+                    st.error("Too many wrong attempts. Request a new code.")
+                elif not hmac.compare_digest(row[0], verification_code_hash(email, code.strip())):
+                    conn2 = get_db_connection()
+                    conn2.execute("UPDATE verification_codes SET attempts = attempts + 1 WHERE email = ?", (email,))
+                    conn2.commit()
+                    conn2.close()
+                    st.error("Incorrect code. Try again.")
                 else:
-                    st.error(message)
+                    st.session_state.reset_step          = 3
+                    st.session_state.reset_otp_verified  = True
+                    st.session_state.dev_code            = None
+                    st.rerun()
 
-    cols = st.columns(3)
-    if cols[0].button("Resend code by email"):
-        send_reset_code(email, "email")
-    if get_user_phone(email) and cols[1].button("Resend code by SMS"):
-        send_reset_code(email, "sms")
-    if cols[2].button("Back to sign in"):
-        leave_password_reset()
+        resend_cols = st.columns([1, 1, 2])
+        if resend_cols[0].button("Resend by email"):
+            ok, msg, shown = issue_verification_code(email, "email", purpose="reset")
+            if ok:
+                st.session_state.dev_code = shown
+                st.success(msg)
+            else:
+                st.error(msg)
+        if get_user_phone(email) and resend_cols[1].button("Resend by SMS"):
+            ok, msg, shown = issue_verification_code(email, "sms", purpose="reset")
+            if ok:
+                st.session_state.dev_code = shown
+                st.success(msg)
+            else:
+                st.error(msg)
+        st.button("← Back", type="tertiary", on_click=lambda: setattr(st.session_state, "reset_step", 1) or st.rerun())
+        if st.button("← Cancel", type="tertiary", key="cancel_otp"):
+            leave_password_reset()
+
+    # ── Step 3: Reset password ───────────────────────────────────────────
+    elif step == 3 and email and st.session_state.get("reset_otp_verified"):
+        _reset_stepper(3)
+        st.markdown("### Create a new password")
+        st.write(f"OTP verified for **{email}**. Choose a strong new password.")
+        with st.form("reset_password_form"):
+            password = st.text_input("New password (at least 8 characters)", type="password")
+            confirm  = st.text_input("Confirm new password", type="password")
+            submitted = st.form_submit_button("Reset password ✓", type="primary", width="stretch")
+            if submitted:
+                if len(password) < 8:
+                    st.error("Password must be at least 8 characters.")
+                elif password != confirm:
+                    st.error("Passwords do not match.")
+                else:
+                    # OTP was verified in step 2; just update the password directly
+                    conn = get_db_connection()
+                    conn.execute("UPDATE users SET password = ? WHERE email = ?", (hash_password(password), email))
+                    conn.execute("DELETE FROM verification_codes WHERE email = ?", (email,))
+                    conn.commit()
+                    conn.close()
+                    st.session_state.auth_notice = "Password reset successfully. Please sign in with your new password."
+                    leave_password_reset()
+        st.button("← Cancel", type="tertiary", on_click=leave_password_reset)
+
+    else:
+        # Fallback: bad state, restart
+        st.session_state.reset_step = 1
+        st.rerun()
+
+
+
+def _college_pickers(form_key_prefix):
+    """University + college selectboxes for use inside a form. Returns (university_slug, college_id) or (None, None)."""
+    unis = get_universities_for_select()
+    uni_options = {r[0]: r[1] for r in unis}
+    uni_id = st.selectbox(
+        "Your university",
+        [None] + list(uni_options),
+        format_func=lambda uid: "-- Select your university --" if uid is None else uni_options[uid],
+        key=f"{form_key_prefix}_uni",
+    )
+    if uni_id is None:
+        return None, None
+    colleges = get_colleges_for_select(uni_id)
+    if not colleges:
+        st.caption("No colleges listed for this university yet.")
+        return None, None
+    col_options = {r[0]: r[1] for r in colleges}
+    college_id = st.selectbox(
+        "Your college / faculty",
+        [None] + list(col_options),
+        format_func=lambda cid: "-- Select your college --" if cid is None else col_options[cid],
+        key=f"{form_key_prefix}_col",
+    )
+    uni_slug = next((r[0] for r in get_universities_for_select() if r[0] == uni_id), None)
+    # get slug from DB
+    conn = get_db_connection()
+    slug_row = conn.execute("SELECT slug FROM universities WHERE id = ?", (uni_id,)).fetchone()
+    conn.close()
+    return (slug_row[0] if slug_row else None), college_id
 
 
 def render_simple_registration():
@@ -2342,6 +4024,7 @@ def render_simple_registration():
         email = st.text_input("Email address", placeholder="student@example.com").strip().lower()
         student_raw = st.text_input("Student number", placeholder="e.g. 2100712345 or 21/U/12345")
         phone_raw = st.text_input("Phone number", placeholder="07XXXXXXXX or +2567XXXXXXXX")
+        university_slug, college_id = _college_pickers("simple_reg")
         cols = st.columns(2)
         password = cols[0].text_input("Password (8+ characters)", type="password")
         confirm = cols[1].text_input("Confirm password", type="password")
@@ -2349,13 +4032,17 @@ def render_simple_registration():
             problem, student_number, phone = check_student_details(student_raw, phone_raw)
             if not EMAIL_PATTERN.match(email):
                 st.error("Enter a valid email address, e.g. student@example.com.")
+            elif not university_slug:
+                st.error("Please select your university.")
+            elif not college_id:
+                st.error("Please select your college / faculty.")
             elif problem:
                 st.error(problem)
             elif len(password) < 8:
                 st.error("Password must be at least 8 characters.")
             elif password != confirm:
                 st.error("Passwords do not match.")
-            elif email == ADMIN_EMAIL or not register_user(email, password, phone, verified=True, student_number=student_number):
+            elif email == ADMIN_EMAIL or not register_user(email, password, phone, verified=True, student_number=student_number, university_slug=university_slug, college_id=college_id):
                 st.error("This email is already registered. Please sign in.")
             else:
                 st.session_state.logged_in = True
@@ -2421,6 +4108,7 @@ def render_auth_screen():
                 email = st.text_input("Email address", placeholder="student@example.com").strip().lower()
                 student_raw = st.text_input("Student number", placeholder="e.g. 2100712345 or 21/U/12345")
                 phone_raw = st.text_input("Phone number", placeholder="07XXXXXXXX or +2567XXXXXXXX")
+                university_slug, college_id = _college_pickers("verif_reg")
                 cols = st.columns(2)
                 password = cols[0].text_input("Password (8+ characters)", type="password")
                 confirm = cols[1].text_input("Confirm password", type="password")
@@ -2429,13 +4117,17 @@ def render_auth_screen():
                     problem, student_number, phone = check_student_details(student_raw, phone_raw, except_email=email)
                     if not EMAIL_PATTERN.match(email):
                         st.error("Enter a valid email address, e.g. student@example.com.")
+                    elif not university_slug:
+                        st.error("Please select your university.")
+                    elif not college_id:
+                        st.error("Please select your college / faculty.")
                     elif problem:
                         st.error(problem)
                     elif len(password) < 8:
                         st.error("Password must be at least 8 characters.")
                     elif password != confirm:
                         st.error("Passwords do not match.")
-                    elif email == ADMIN_EMAIL or not register_user(email, password, phone, student_number=student_number):
+                    elif email == ADMIN_EMAIL or not register_user(email, password, phone, student_number=student_number, university_slug=university_slug, college_id=college_id):
                         st.error("This email is already registered. Please sign in.")
                     else:
                         start_verification(email, channel.lower())
@@ -2490,6 +4182,469 @@ def render_complete_profile():
             st.rerun()
 
 
+
+# ---------------------------------------------------------------------------
+# Bookmark helpers
+# ---------------------------------------------------------------------------
+
+def toggle_bookmark(paper_id):
+    email = st.session_state.current_user
+    conn = get_db_connection()
+    row = conn.execute("SELECT id FROM bookmarks WHERE email = ? AND paper_id = ?", (email, paper_id)).fetchone()
+    if row:
+        conn.execute("DELETE FROM bookmarks WHERE email = ? AND paper_id = ?", (email, paper_id))
+    else:
+        conn.execute("INSERT INTO bookmarks (email, paper_id, bookmarked_at) VALUES (?, ?, ?)",
+                     (email, paper_id, datetime.now().isoformat()))
+    conn.commit()
+    conn.close()
+
+def is_bookmarked(paper_id):
+    email = st.session_state.current_user
+    conn = get_db_connection()
+    row = conn.execute("SELECT id FROM bookmarks WHERE email = ? AND paper_id = ?", (email, paper_id)).fetchone()
+    conn.close()
+    return row is not None
+
+def get_bookmarks(email):
+    conn = get_db_connection()
+    rows = conn.execute(
+        """SELECT b.paper_id, p.course_code, p.year, p.file_name, b.bookmarked_at
+           FROM bookmarks b JOIN papers p ON p.id = b.paper_id
+           WHERE b.email = ? ORDER BY b.bookmarked_at DESC""",
+        (email,)
+    ).fetchall()
+    conn.close()
+    return rows
+
+def get_user_profile(email):
+    conn = get_db_connection()
+    row = conn.execute(
+        "SELECT full_name, student_number, phone, university_slug, college_id, programme, year_of_study FROM users WHERE email = ?",
+        (email,)
+    ).fetchone()
+    conn.close()
+    if not row:
+        return {}
+    return {
+        "full_name": row[0] or "",
+        "student_number": row[1] or "",
+        "phone": row[2] or "",
+        "university_slug": row[3] or "",
+        "college_id": row[4],
+        "programme": row[5] or "",
+        "year_of_study": row[6],
+    }
+
+def save_user_profile(email, full_name, programme, year_of_study):
+    conn = get_db_connection()
+    conn.execute(
+        "UPDATE users SET full_name = ?, programme = ?, year_of_study = ? WHERE email = ?",
+        (full_name.strip(), programme.strip(), year_of_study, email)
+    )
+    conn.commit()
+    conn.close()
+
+def get_college_name(college_id):
+    if not college_id:
+        return "—"
+    conn = get_db_connection()
+    row = conn.execute("SELECT name FROM colleges WHERE id = ?", (college_id,)).fetchone()
+    conn.close()
+    return row[0] if row else "—"
+
+def get_university_name_from_slug(slug):
+    if not slug:
+        return "—"
+    conn = get_db_connection()
+    row = conn.execute("SELECT name FROM universities WHERE slug = ?", (slug,)).fetchone()
+    conn.close()
+    return row[0] if row else "—"
+
+
+# ---------------------------------------------------------------------------
+# Recently viewed
+# ---------------------------------------------------------------------------
+
+def track_view(email, paper_id):
+    if not email or not paper_id or is_admin():
+        return
+    conn = get_db_connection()
+    conn.execute(
+        "INSERT INTO recently_viewed (email, paper_id, viewed_at) VALUES (?, ?, datetime('now'))"
+        " ON CONFLICT(email, paper_id) DO UPDATE SET viewed_at = datetime('now')",
+        (email, paper_id),
+    )
+    conn.commit()
+    conn.close()
+
+
+def get_recently_viewed(email, limit=12):
+    rows = db_rows(
+        "SELECT rv.paper_id, p.course_code, p.year, rv.viewed_at"
+        " FROM recently_viewed rv JOIN papers p ON p.id = rv.paper_id"
+        " WHERE rv.email = ? ORDER BY rv.viewed_at DESC LIMIT ?",
+        (email, limit),
+    )
+    return [{"id": r[0], "code": r[1], "year": r[2], "viewed_at": r[3]} for r in rows]
+
+
+def get_recently_downloaded(email, limit=12):
+    rows = db_rows(
+        "SELECT d.paper_id, d.course_code, d.course_name, d.downloaded_at"
+        " FROM downloads d WHERE d.email = ? AND d.paper_id IS NOT NULL"
+        " ORDER BY d.downloaded_at DESC LIMIT ?",
+        (email, limit),
+    )
+    return [{"id": r[0], "code": r[1], "name": r[2], "downloaded_at": r[3]} for r in rows]
+
+
+# ---------------------------------------------------------------------------
+# Notifications
+# ---------------------------------------------------------------------------
+
+def add_notification(to_email_or_none, title, body):
+    conn = get_db_connection()
+    conn.execute(
+        "INSERT INTO notifications (to_email, title, body, created_at) VALUES (?, ?, ?, datetime('now'))",
+        (to_email_or_none, title, body),
+    )
+    conn.commit()
+    conn.close()
+
+
+def get_notifications(email, limit=30):
+    """Notifications addressed to this user OR broadcast (to_email IS NULL)."""
+    rows = db_rows(
+        "SELECT id, title, body, is_read, created_at FROM notifications"
+        " WHERE (to_email = ? OR to_email IS NULL) ORDER BY created_at DESC LIMIT ?",
+        (email, limit),
+    )
+    return [{"id": r[0], "title": r[1], "body": r[2], "is_read": r[3], "created_at": r[4]} for r in rows]
+
+
+def mark_notification_read(notif_id):
+    conn = get_db_connection()
+    conn.execute("UPDATE notifications SET is_read = 1 WHERE id = ?", (notif_id,))
+    conn.commit()
+    conn.close()
+
+
+def mark_all_notifications_read(email):
+    conn = get_db_connection()
+    conn.execute(
+        "UPDATE notifications SET is_read = 1 WHERE (to_email = ? OR to_email IS NULL) AND is_read = 0",
+        (email,),
+    )
+    conn.commit()
+    conn.close()
+
+
+def unread_notification_count(email):
+    rows = db_rows(
+        "SELECT COUNT(*) FROM notifications WHERE (to_email = ? OR to_email IS NULL) AND is_read = 0",
+        (email,),
+    )
+    return rows[0][0] if rows else 0
+
+
+# ---------------------------------------------------------------------------
+# Audit log
+# ---------------------------------------------------------------------------
+
+def audit_log(actor, action, detail=""):
+    conn = get_db_connection()
+    conn.execute(
+        "INSERT INTO audit_logs (actor, action, detail, created_at) VALUES (?, ?, ?, datetime('now'))",
+        (actor, action, detail),
+    )
+    conn.commit()
+    conn.close()
+
+
+def get_audit_logs(limit=200, search=""):
+    if search:
+        rows = db_rows(
+            "SELECT id, actor, action, detail, created_at FROM audit_logs"
+            " WHERE actor LIKE ? OR action LIKE ? OR detail LIKE ?"
+            " ORDER BY created_at DESC LIMIT ?",
+            (f"%{search}%", f"%{search}%", f"%{search}%", limit),
+        )
+    else:
+        rows = db_rows(
+            "SELECT id, actor, action, detail, created_at FROM audit_logs ORDER BY created_at DESC LIMIT ?",
+            (limit,),
+        )
+    return [{"id": r[0], "actor": r[1], "action": r[2], "detail": r[3], "created_at": r[4]} for r in rows]
+
+
+# ---------------------------------------------------------------------------
+# Role-based access
+# ---------------------------------------------------------------------------
+
+def get_user_role(email):
+    if email == ADMIN_EMAIL:
+        return "admin"
+    rows = db_rows("SELECT role FROM users WHERE email = ?", (email,))
+    return rows[0][0] if rows else "student"
+
+
+def set_user_role(email, role):
+    conn = get_db_connection()
+    conn.execute("UPDATE users SET role = ? WHERE email = ?", (role, email))
+    conn.commit()
+    conn.close()
+
+
+def is_lecturer():
+    return get_user_role(st.session_state.current_user) in ("lecturer", "admin")
+
+
+# ---------------------------------------------------------------------------
+# Excel export helper
+# ---------------------------------------------------------------------------
+
+def _to_excel(rows, headers):
+    """Return bytes of an Excel workbook with one sheet."""
+    import io
+    import openpyxl
+    from openpyxl.styles import Font, PatternFill, Alignment
+    wb = openpyxl.Workbook()
+    ws = wb.active
+    hdr_fill = PatternFill(fill_type="solid", fgColor="C00000")
+    hdr_font = Font(bold=True, color="FFFFFF")
+    for ci, h in enumerate(headers, 1):
+        cell = ws.cell(row=1, column=ci, value=h)
+        cell.font = hdr_font
+        cell.fill = hdr_fill
+        cell.alignment = Alignment(horizontal="center")
+    for ri, row in enumerate(rows, 2):
+        for ci, val in enumerate(row, 1):
+            ws.cell(row=ri, column=ci, value=val)
+    for col in ws.columns:
+        max_len = max((len(str(c.value or "")) for c in col), default=8)
+        ws.column_dimensions[col[0].column_letter].width = min(max_len + 4, 50)
+    buf = io.BytesIO()
+    wb.save(buf)
+    return buf.getvalue()
+
+
+# ---------------------------------------------------------------------------
+# Student dashboard
+# ---------------------------------------------------------------------------
+
+def render_student_dashboard():
+    email = st.session_state.current_user
+    profile = get_user_profile(email)
+    display_name = profile.get("full_name") or email.split("@")[0].title()
+
+    hero(f"Welcome, {display_name}", "Your personal study hub — profile, papers, bookmarks and settings.", compact=True)
+
+    unread = unread_notification_count(email)
+    notif_label = f"🔔 Notifications ({unread})" if unread else "🔔 Notifications"
+    tab_profile, tab_downloads, tab_bookmarks, tab_recent, tab_notif, tab_settings = st.tabs(
+        ["👤 Profile", "📥 Downloads", "🔖 Bookmarks", "🕐 Recent", notif_label, "⚙️ Settings"]
+    )
+
+    # ── Profile tab ──
+    with tab_profile:
+        col_avatar, col_info = st.columns([1, 3], gap="large")
+        with col_avatar:
+            initials = "".join(w[0].upper() for w in display_name.split()[:2]) or "?"
+            st.markdown(
+                f"""<div style="width:90px;height:90px;border-radius:50%;background:#C00000;
+                display:flex;align-items:center;justify-content:center;
+                font-size:2rem;font-weight:700;color:#fff;margin:8px auto 16px;">{initials}</div>""",
+                unsafe_allow_html=True,
+            )
+        with col_info:
+            uni_name    = get_university_name_from_slug(profile.get("university_slug"))
+            college_name = get_college_name(profile.get("college_id"))
+            year_label  = f"Year {profile['year_of_study']}" if profile.get("year_of_study") else "—"
+            rows = [
+                ("Full name",          display_name),
+                ("Email",              email),
+                ("Registration no.",   profile.get("student_number") or "—"),
+                ("Phone",              local_phone(profile.get("phone")) or "—"),
+                ("University",         uni_name),
+                ("College / Faculty",  college_name),
+                ("Programme",          profile.get("programme") or "—"),
+                ("Year of study",      year_label),
+            ]
+            for label, value in rows:
+                c1, c2 = st.columns([1.4, 2.6])
+                c1.markdown(f"**{label}**")
+                c2.markdown(value)
+            st.divider()
+
+        st.markdown("#### Edit profile")
+        with st.form("dashboard_profile_form"):
+            new_name = st.text_input("Full name", value=profile.get("full_name") or "", placeholder="e.g. Aisha Nakato")
+            new_prog = st.text_input("Programme", value=profile.get("programme") or "",
+                                     placeholder="e.g. Bachelor of Science in Computer Science")
+            year_opts = ["—"] + [f"Year {y}" for y in range(1, 6)]
+            cur_year  = f"Year {profile['year_of_study']}" if profile.get("year_of_study") else "—"
+            new_year_label = st.selectbox("Year of study", year_opts,
+                                          index=year_opts.index(cur_year) if cur_year in year_opts else 0)
+            new_year = int(new_year_label.split()[-1]) if new_year_label != "—" else None
+            if st.form_submit_button("Save profile", type="primary"):
+                save_user_profile(email, new_name, new_prog, new_year)
+                st.session_state.flash = "Profile updated."
+                st.rerun()
+
+        st.markdown("#### Update registration number & phone")
+        if render_student_details_form("dashboard_details_form",
+                                       profile.get("student_number") or "",
+                                       local_phone(profile.get("phone") or "")):
+            st.session_state.flash = "Details saved."
+            st.rerun()
+
+    # ── Downloads tab ──
+    with tab_downloads:
+        history = get_download_history(email)
+        if not history:
+            st.info("You have not unlocked any papers yet.")
+            st.button("Browse papers →", type="primary", on_click=go_to, args=(NAV_BROWSE,))
+        else:
+            seen, rows = set(), []
+            for university, college, school, course_code, course_name, amount, reference, phone, paid_at, paper_id in history:
+                marker = paper_id if paper_id else (course_code, paid_at)
+                if marker in seen:
+                    continue
+                seen.add(marker)
+                rows.append((university, college, school, course_code, course_name, amount, reference, paid_at, paper_id))
+
+            m1, m2 = st.columns(2)
+            m1.metric("Papers unlocked", len(rows))
+            m2.metric("Total spent", format_price(sum(r[5] for r in rows)))
+            st.divider()
+
+            for university, college, school, course_code, course_name, amount, reference, paid_at, paper_id in rows:
+                paper = get_paper(paper_id) if paper_id else None
+                bookmarked = is_bookmarked(paper_id) if paper_id else False
+                with st.container(border=True):
+                    c1, c2, c3, c4 = st.columns([4, 2.5, 1.2, 1.2], vertical_alignment="center")
+                    title = f"{course_code} — {course_name}" + (f" ({paper['year']})" if paper else "")
+                    c1.markdown(f"**{title}**  \n<span class='up-muted'>{escape(university)}</span>", unsafe_allow_html=True)
+                    c2.caption(f"Paid {format_price(amount)} · {paid_at[:10]}")
+                    if paper and os.path.exists(paper["path"]):
+                        c3.button("📖 Read", key=f"dash_read_{paper_id}", type="primary",
+                                  on_click=open_paper, args=(paper_id, university, college), width="stretch")
+                    else:
+                        c3.caption("Unavailable")
+                    bm_label = "🔖" if bookmarked else "☆"
+                    if paper_id:
+                        c4.button(bm_label, key=f"dash_bm_{paper_id}",
+                                  help="Remove bookmark" if bookmarked else "Bookmark this paper",
+                                  on_click=toggle_bookmark, args=(paper_id,), width="stretch")
+
+    # ── Bookmarks tab ──
+    with tab_bookmarks:
+        bookmarks = get_bookmarks(email)
+        purchased = purchased_paper_ids(email)
+        if not bookmarks:
+            st.info("No bookmarks yet. Use the ☆ button on any paper you have unlocked.")
+        else:
+            st.markdown(f"**{len(bookmarks)} bookmarked paper{'s' if len(bookmarks) != 1 else ''}**")
+            st.divider()
+            for paper_id, course_code, paper_year, file_name, bookmarked_at in bookmarks:
+                paper = get_paper(paper_id)
+                with st.container(border=True):
+                    c1, c2, c3 = st.columns([5, 2, 1.5], vertical_alignment="center")
+                    c1.markdown(f"**{course_code} — {paper_year}**  \n<span class='up-muted'>{escape(file_name)}</span>",
+                                unsafe_allow_html=True)
+                    c2.caption(f"Bookmarked {bookmarked_at[:10]}")
+                    if paper and os.path.exists(paper["path"]) and paper_id in purchased:
+                        c3.button("📖 Read", key=f"bm_read_{paper_id}", type="primary",
+                                  on_click=open_paper, args=(paper_id, "", ""), width="stretch")
+                    else:
+                        c3.caption("Unlock to read")
+                    if c3.button("🗑 Remove", key=f"bm_del_{paper_id}", type="tertiary"):
+                        toggle_bookmark(paper_id)
+                        st.rerun()
+
+    # ── Recent tab ──
+    with tab_recent:
+        viewed = get_recently_viewed(email)
+        dled   = get_recently_downloaded(email)
+        rc1, rc2 = st.columns(2)
+        with rc1:
+            st.markdown("#### Recently Viewed")
+            if viewed:
+                for item in viewed:
+                    with st.container(border=True):
+                        st.markdown(f'<span class="up-code">{escape(item["code"])}</span> · {item["year"]} paper', unsafe_allow_html=True)
+                        st.caption(f"🕐 {item['viewed_at'][:16]}")
+            else:
+                st.info("No papers viewed yet.")
+        with rc2:
+            st.markdown("#### Recently Downloaded")
+            if dled:
+                for item in dled:
+                    with st.container(border=True):
+                        st.markdown(f'<span class="up-code">{escape(item["code"])}</span>', unsafe_allow_html=True)
+                        st.caption(f"{item['name']}  ·  {item['downloaded_at'][:16]}")
+            else:
+                st.info("No downloads yet.")
+
+    # ── Notifications tab ──
+    with tab_notif:
+        st.markdown("#### Notifications")
+        notifs = get_notifications(email)
+        if not notifs:
+            st.info("You have no notifications.")
+        else:
+            if any(n["is_read"] == 0 for n in notifs):
+                if st.button("Mark all as read", key="mark_all_read"):
+                    mark_all_notifications_read(email)
+                    st.rerun()
+            for n in notifs:
+                bg = "#1a1a1a" if n["is_read"] else "#1f0000"
+                dot = "" if n["is_read"] else "🔴 "
+                st.markdown(
+                    f'<div style="background:{bg};border-radius:10px;padding:10px 14px;margin-bottom:8px;">'
+                    f'<b>{dot}{escape(n["title"])}</b><br>'
+                    f'<span style="font-size:.9rem;">{escape(n["body"])}</span><br>'
+                    f'<span style="font-size:.78rem;color:#888;">{n["created_at"][:16]}</span>'
+                    f'</div>',
+                    unsafe_allow_html=True,
+                )
+                if not n["is_read"]:
+                    if st.button("Mark read", key=f"notif_read_{n['id']}"):
+                        mark_notification_read(n["id"])
+                        st.rerun()
+
+    # ── Settings tab ──
+    with tab_settings:
+        st.markdown("#### Change password")
+        with st.form("dashboard_pw_form"):
+            current_pw = st.text_input("Current password", type="password")
+            new_pw     = st.text_input("New password (8+ characters)", type="password")
+            confirm_pw = st.text_input("Confirm new password", type="password")
+            if st.form_submit_button("Update password", type="primary"):
+                status = authenticate(email, current_pw)
+                if status != "ok":
+                    st.error("Current password is incorrect.")
+                elif len(new_pw) < 8:
+                    st.error("New password must be at least 8 characters.")
+                elif new_pw != confirm_pw:
+                    st.error("Passwords do not match.")
+                else:
+                    conn = get_db_connection()
+                    conn.execute("UPDATE users SET password = ? WHERE email = ?", (hash_password(new_pw), email))
+                    conn.commit()
+                    conn.close()
+                    st.session_state.flash = "Password changed successfully."
+                    st.rerun()
+
+        st.divider()
+        st.markdown("#### Account")
+        st.caption(f"Signed in as **{email}**")
+        if st.button("Sign out", type="secondary"):
+            sign_out()
+            st.rerun()
+
+
 def render_sidebar():
     with st.sidebar:
         st.markdown("## 🎓 UNIPAST")
@@ -2500,10 +4655,10 @@ def render_sidebar():
         )
         if not is_admin():
             render_student_details_box()
-        options = [NAV_HOME, NAV_BROWSE, NAV_MINE] + ([NAV_ADMIN] if is_admin() else [])
+        options = [NAV_HOME, NAV_BROWSE, NAV_MINE, NAV_DASHBOARD] + ([NAV_ADMIN] if is_admin() else [])
         st.radio("Navigate", options, key="nav", label_visibility="collapsed", on_change=close_paper)
         st.divider()
-        st.caption(f"💳 {format_price(PAYMENT_AMOUNT)} per paper, paid once")
+        st.caption(f"💳 UGX {PRICE_PER_PAGE:,} per page · paid once per paper")
         st.caption("🔒 Papers are read online in the app only. Downloading, printing and screenshots are blocked.")
         st.button("Sign out", on_click=sign_out, width="stretch")
 
@@ -2521,6 +4676,8 @@ for key, default in {
     "pending_verification": None,
     "reset_mode": False,
     "reset_email": None,
+    "reset_step": 1,
+    "reset_otp_verified": False,
     "dev_code": None,
     "auth_notice": None,
     "auth_error": None,
@@ -2562,6 +4719,8 @@ if section == NAV_BROWSE:
     render_browse(current_papers, current_purchases)
 elif section == NAV_MINE:
     render_my_downloads()
+elif section == NAV_DASHBOARD and not is_admin():
+    render_student_dashboard()
 elif section == NAV_ADMIN and is_admin():
     render_admin_upload()
 else:
