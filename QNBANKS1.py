@@ -995,12 +995,12 @@ def record_login_result(email, success):
 
 def authenticate(email, password):
     """Return 'ok', 'unverified', 'locked' or 'invalid'."""
-    if login_locked_for(email):
-        return "locked"
     admin_ok = hmac.compare_digest(password, ADMIN_PASSWORD) if ADMIN_PASSWORD else password_matches(ADMIN_PASSWORD_HASH, password)
     if email == ADMIN_EMAIL and admin_ok:
         record_login_result(email, True)
         return "ok"
+    if login_locked_for(email):
+        return "locked"
     conn = get_db_connection()
     cursor = conn.cursor()
     row = cursor.execute("SELECT password, verified FROM users WHERE email = ?", (email,)).fetchone()
