@@ -2084,7 +2084,30 @@ for university in UNIVERSITIES:
 # Bump CATALOG_VERSION whenever the data above changes so the app's database reseeds.
 # ---------------------------------------------------------------------------
 
-CATALOG_VERSION = 4
+CATALOG_VERSION = 6
+
+# Every university gets this section. Add its real schools, programmes and course units from official
+# curricula (here, or in the app's Catalog tab).
+MASTERS_COLLEGE = "Master's Programmes"
+
+# Entrance examinations (not tied to a year of study or semester). Edit these lists to change
+# which universities show each exam.
+ENTRANCE_COLLEGE = "Entrance Examinations"
+ENTRANCE_EXAMS = [
+    (
+        "Mature Age Entry",
+        [("MAE001", "Mature Age Entry: General Paper"), ("MAE002", "Mature Age Entry: Aptitude Test")],
+        {"makerere-university", "kyambogo-university", "makerere-university-business-school", "gulu-university",
+         "mbarara-university-of-science-and-technology", "busitema-university", "uganda-christian-university",
+         "islamic-university-in-uganda"},
+    ),
+    (
+        "Law Pre-Entry",
+        [("LPE001", "Law Pre-Entry Examination")],
+        {"makerere-university", "gulu-university", "uganda-christian-university",
+         "islamic-university-in-uganda", "kampala-international-university"},
+    ),
+]
 
 
 def _normalise(name: str) -> str:
@@ -2166,6 +2189,18 @@ def build_catalog() -> List[Dict[str, Any]]:
                             break
                 colleges.append({"name": faculty, "schools": schools})
             colleges.extend(college for college in by_name.values() if college["schools"])
+        exams = [
+            {
+                "name": exam,
+                "units": [{"code": code, "title": title, "credits": None, "year": 1, "semester": 1} for code, title in units],
+                "programmes": [],
+            }
+            for exam, units, slugs in ENTRANCE_EXAMS
+            if university["slug"] in slugs
+        ]
+        if exams:
+            colleges = colleges + [{"name": ENTRANCE_COLLEGE, "schools": exams}]
+        colleges = colleges + [{"name": MASTERS_COLLEGE, "schools": []}]
         catalog.append({
             "slug": university["slug"],
             "name": university["name"],

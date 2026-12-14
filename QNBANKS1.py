@@ -49,6 +49,8 @@ def load_catalog_source():
 
 CATALOG_SOURCE = load_catalog_source()
 CATALOG_VERSION = CATALOG_SOURCE.CATALOG_VERSION
+ENTRANCE_COLLEGE = CATALOG_SOURCE.ENTRANCE_COLLEGE
+MASTERS_COLLEGE = CATALOG_SOURCE.MASTERS_COLLEGE
 
 st.set_page_config(page_title="UNIPAST Past Papers Portal", page_icon="🎓", layout="wide")
 
@@ -348,7 +350,8 @@ UPLOAD_DIR = os.environ.get("UNIPAST_UPLOAD_DIR", "uploaded_papers")
 if not os.path.exists(UPLOAD_DIR):
     os.makedirs(UPLOAD_DIR)
 
-PRICE_PER_PAGE = 200   # UGX per page
+PRICE_PER_PAPER = 500   # UGX per paper, whatever its length
+ENTRANCE_PRICES = {"Mature Age Entry": 10_000, "Law Pre-Entry": 20_000}   # UGX per PDF
 # UNIPAST_ENV=production (set in the Dockerfile) turns off everything meant only for local testing:
 # verification codes are never shown on screen and the built-in admin password is refused.
 PRODUCTION = os.environ.get("UNIPAST_ENV", "").strip().lower() == "production"
@@ -630,6 +633,12 @@ def init_db():
         "CREATE TABLE IF NOT EXISTS downloads (id INTEGER PRIMARY KEY AUTOINCREMENT, email TEXT NOT NULL, university TEXT NOT NULL, college TEXT NOT NULL, school TEXT NOT NULL, course_code TEXT NOT NULL, course_name TEXT NOT NULL, amount INTEGER NOT NULL, payment_reference TEXT, phone TEXT, downloaded_at TEXT NOT NULL)"
     )
     add_column_if_missing(cursor, "downloads", "paper_id", "INTEGER")
+    # Mobile Money requests sent to a phone. A paper is unlocked only once the network reports success.
+    cursor.execute(
+        "CREATE TABLE IF NOT EXISTS payment_requests (reference TEXT PRIMARY KEY, email TEXT NOT NULL, paper_id INTEGER NOT NULL,"
+        " network TEXT NOT NULL, phone TEXT NOT NULL, amount INTEGER NOT NULL, details TEXT NOT NULL,"
+        " status TEXT NOT NULL DEFAULT 'pending', created_at REAL NOT NULL)"
+    )
     # Role-based access
     add_column_if_missing(cursor, "users", "role", "TEXT NOT NULL DEFAULT 'student'")
     # Recently viewed (upsert-friendly: one row per student per paper)
@@ -898,15 +907,15 @@ def email_for_login(identifier):
     return row[0] if row else identifier.lower()
 
 
-def check_student_details(student_raw, phone_raw, except_email=None):
+def check_student_details(student_raw, phone_raw, except_email=None, need_student_number=True):
     """Validate the required student number and phone. Returns (error or None, student_number, phone)."""
     student_number = normalize_student_number(student_raw)
     phone = normalize_phone(phone_raw)
-    if not student_raw.strip():
+    if need_student_number and not student_raw.strip():
         return "Enter your student number.", None, None
-    if not student_number:
+    if student_raw.strip() and not student_number:
         return "Enter your student number as printed on your student ID, e.g. 2100712345 or 21/U/12345.", None, None
-    if student_number_taken(student_number, except_email):
+    if student_number and student_number_taken(student_number, except_email):
         return "This student number is already linked to another account.", None, None
     if not phone_raw.strip():
         return "Enter your phone number.", None, None
@@ -1327,11 +1336,6 @@ def get_paper_page_count(paper_id):
         return None
 
 
-def paper_price(page_count):
-    """Total price for a paper given its page count."""
-    return (page_count or 1) * PRICE_PER_PAGE
-
-
 def has_paid_for_paper(email, paper_id):
     if email == ADMIN_EMAIL:
         return True
@@ -1690,6 +1694,7 @@ def render_gemini_assistant(paper, pdf_bytes):
 # ---------------------------------------------------------------------------
 
 NAV_HOME, NAV_BROWSE, NAV_MINE, NAV_DASHBOARD, NAV_ADMIN = "🏠 Home", "🏛️ Universities", "📚 My Papers", "👤 My Profile", "🛠️ Admin"
+ADMIN_EXAM_PAGES = {"🧑‍💼 Mature Entry": "mature", "⚖️ Law Pre-Entry": "law"}
 # Streamlit forgets a widget's value when the widget is not drawn (e.g. while the reader is open);
 # these keys are re-assigned on every run so the student comes back to the same course and year.
 PERSISTED_WIDGET_PREFIXES = ("college_", "school_", "programme_", "year_", "paper_choice_")
@@ -1774,6 +1779,181 @@ def all_programmes(uni):
 # Payment dialog
 # ---------------------------------------------------------------------------
 
+def price_for(college, school):
+    """UGX for one PDF: entrance exams have their own prices."""
+    if college == ENTRANCE_COLLEGE:
+        return ENTRANCE_PRICES.get(school, PRICE_PER_PAPER)
+    return PRICE_PER_PAPER
+
+
+# ---- Mobile Money: the network sends a prompt to the phone and the owner types the PIN there.
+# The PIN never passes through this app.
+
+NETWORKS = {"mtn": "MTN MoMo", "airtel": "Airtel Money"}
+MTN_SANDBOX_URL = "https://sandbox.momodeveloper.mtn.com"
+AIRTEL_SANDBOX_URL = "https://openapiuat.airtel.africa"
+
+
+def payments_simulated():
+    """PAYMENT_SIMULATE=true approves every request without charging, for local testing. Never in production."""
+    return not PRODUCTION and os.environ.get("PAYMENT_SIMULATE", "").strip().lower() == "true"
+
+
+def network_configured(network):
+    if payments_simulated():
+        return True
+    if network == "mtn":
+        keys = ("MTN_MOMO_SUBSCRIPTION_KEY", "MTN_MOMO_API_USER", "MTN_MOMO_API_KEY")
+        test_mode = os.environ.get("MTN_MOMO_ENVIRONMENT", "sandbox") == "sandbox"
+    else:
+        keys = ("AIRTEL_CLIENT_ID", "AIRTEL_CLIENT_SECRET")
+        test_mode = os.environ.get("AIRTEL_BASE_URL", AIRTEL_SANDBOX_URL) == AIRTEL_SANDBOX_URL
+    # A sandbox "payment" moves no money, so it must never unlock papers on the live site.
+    return all(os.environ.get(key) for key in keys) and not (PRODUCTION and test_mode)
+
+
+def network_for_phone(phone):
+    """Best guess from a +256 number; the payer can change it."""
+    return "airtel" if (phone or "")[4:6] in ("70", "74", "75", "20") else "mtn"
+
+
+def _call_api(url, headers, body=None, method=None):
+    data = None if body is None else json.dumps(body).encode()
+    if data is not None:
+        headers = {**headers, "Content-Type": "application/json"}
+    request = urllib.request.Request(url, data=data, headers=headers, method=method or ("GET" if data is None else "POST"))
+    with urllib.request.urlopen(request, timeout=30) as response:
+        text = response.read().decode()
+    return json.loads(text) if text else {}
+
+
+def _mtn(path, body=None, reference=None):
+    base = os.environ.get("MTN_MOMO_BASE_URL", MTN_SANDBOX_URL).rstrip("/")
+    key = os.environ["MTN_MOMO_SUBSCRIPTION_KEY"]
+    login = base64.b64encode(f"{os.environ['MTN_MOMO_API_USER']}:{os.environ['MTN_MOMO_API_KEY']}".encode()).decode()
+    token = _call_api(f"{base}/collection/token/", {"Authorization": f"Basic {login}", "Ocp-Apim-Subscription-Key": key},
+                      method="POST")["access_token"]
+    headers = {
+        "Authorization": f"Bearer {token}", "Ocp-Apim-Subscription-Key": key,
+        "X-Target-Environment": os.environ.get("MTN_MOMO_ENVIRONMENT", "sandbox"),
+    }
+    if reference:
+        headers["X-Reference-Id"] = reference
+    return _call_api(base + path, headers, body)
+
+
+def _airtel(path, body=None):
+    base = os.environ.get("AIRTEL_BASE_URL", AIRTEL_SANDBOX_URL).rstrip("/")
+    token = _call_api(f"{base}/auth/oauth2/token", {}, {
+        "client_id": os.environ["AIRTEL_CLIENT_ID"], "client_secret": os.environ["AIRTEL_CLIENT_SECRET"],
+        "grant_type": "client_credentials",
+    })["access_token"]
+    return _call_api(base + path, {"Authorization": f"Bearer {token}", "X-Country": "UG", "X-Currency": "UGX", "Accept": "*/*"}, body)
+
+
+def send_payment_prompt(network, reference, phone, amount):
+    """Ask the network to prompt this +256 phone for its PIN."""
+    if payments_simulated():
+        return
+    if network == "mtn":
+        sandbox = os.environ.get("MTN_MOMO_ENVIRONMENT", "sandbox") == "sandbox"
+        _mtn("/collection/v1_0/requesttopay", {
+            "amount": str(amount), "currency": "EUR" if sandbox else "UGX",   # MTN's sandbox only accepts EUR
+            "externalId": reference, "payer": {"partyIdType": "MSISDN", "partyId": phone.lstrip("+")},
+            "payerMessage": "UNIPAST past paper", "payeeNote": "UNIPAST past paper",
+        }, reference=reference)
+    else:
+        reply = _airtel("/merchant/v1/payments/", {
+            "reference": "UNIPAST past paper",
+            "subscriber": {"country": "UG", "currency": "UGX", "msisdn": phone[4:]},
+            "transaction": {"amount": amount, "country": "UG", "currency": "UGX", "id": reference},
+        })
+        if not reply.get("status", {}).get("success"):
+            raise ValueError("Airtel rejected the payment request")
+
+
+def fetch_payment_status(network, reference):
+    """'successful', 'failed' or 'pending', as the network reports it."""
+    if payments_simulated():
+        return "successful"
+    if network == "mtn":
+        status = _mtn(f"/collection/v1_0/requesttopay/{reference}").get("status")
+        return {"SUCCESSFUL": "successful", "FAILED": "failed"}.get(status, "pending")
+    reply = _airtel(f"/standard/v1/payments/{reference}")
+    status = ((reply.get("data") or {}).get("transaction") or {}).get("status")
+    return {"TS": "successful", "TF": "failed"}.get(status, "pending")
+
+
+def create_payment_request(email, pending, network, phone, amount):
+    """Save the request, then prompt the phone. Returns (reference, error message or None)."""
+    reference = str(uuid.uuid4())
+    db_write([(
+        "INSERT INTO payment_requests (reference, email, paper_id, network, phone, amount, details, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+        (reference, email, pending["paper_id"], network, phone, amount, json.dumps(pending), time.time()),
+    )])
+    try:
+        send_payment_prompt(network, reference, phone, amount)
+    except (urllib.error.HTTPError, ValueError, KeyError):
+        db_write([("UPDATE payment_requests SET status = 'failed' WHERE reference = ?", (reference,))])
+        return None, f"{NETWORKS[network]} did not accept the request. Check the number and try again."
+    except OSError:
+        pass   # no reply: the prompt may still have gone out, so keep the request open and check it
+    return reference, None
+
+
+def settle_payment(reference):
+    """Check one request with the network and unlock the paper if it was paid. Returns its status."""
+    conn = get_db_connection()
+    row = conn.execute("SELECT email, paper_id, network, phone, amount, details, status FROM payment_requests WHERE reference = ?",
+                       (reference,)).fetchone()
+    conn.close()
+    if not row:
+        return "failed"
+    email, paper_id, network, phone, amount, details, status = row
+    if status != "pending":
+        return status
+    try:
+        status = fetch_payment_status(network, reference)
+    except (OSError, ValueError, KeyError):
+        return "pending"
+    if status == "pending":
+        return status
+    conn = get_db_connection()
+    changed = conn.execute("UPDATE payment_requests SET status = ? WHERE reference = ? AND status = 'pending'",
+                           (status, reference)).rowcount
+    if changed and status == "successful":   # once only, in the same transaction as the status change
+        item = json.loads(details)
+        conn.execute(
+            "INSERT INTO downloads (email, university, college, school, course_code, course_name, amount, payment_reference, phone, downloaded_at, paper_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            (email, item["university"], item["college"], item["school"], item["course_code"], item["course_name"],
+             amount, reference, phone, datetime.now().isoformat(), paper_id),
+        )
+    conn.commit()
+    conn.close()
+    return status
+
+
+def open_payment_request(email, paper_id):
+    """A request for this paper sent in the last 10 minutes and not yet answered, so nobody is prompted twice."""
+    conn = get_db_connection()
+    row = conn.execute(
+        "SELECT reference FROM payment_requests WHERE email = ? AND paper_id = ? AND status = 'pending' AND created_at > ?"
+        " ORDER BY created_at DESC", (email, paper_id, time.time() - 600),
+    ).fetchone()
+    conn.close()
+    return row[0] if row else None
+
+
+def settle_open_payments(email):
+    """Catch payments approved after the payer closed the dialog or lost the page."""
+    conn = get_db_connection()
+    rows = conn.execute("SELECT reference FROM payment_requests WHERE email = ? AND status = 'pending' AND created_at > ?",
+                        (email, time.time() - 86400)).fetchall()
+    conn.close()
+    for (reference,) in rows:
+        settle_payment(reference)
+
+
 def start_payment(pending):
     st.session_state.pending_payment = pending
 
@@ -1782,47 +1962,67 @@ def cancel_payment():
     st.session_state.pending_payment = None
 
 
+def wait_for_payment(reference, pending, seconds=60):
+    with st.spinner("Check your phone and enter your Mobile Money PIN…"):
+        deadline = time.time() + seconds
+        status = settle_payment(reference)
+        while status == "pending" and time.time() < deadline:
+            time.sleep(3)
+            status = settle_payment(reference)
+    if status == "successful":
+        st.session_state.pending_payment = None
+        record_paper_view(pending["paper_id"], pending["university"], pending["college"])
+        st.session_state.open_paper_id = pending["paper_id"]
+        st.session_state.flash = "Payment received. Your paper is open, and stays in My Papers."
+        st.rerun()
+    elif status == "failed":
+        st.error("The payment was not completed (declined, wrong PIN, timed out or not enough money). You can try again.")
+    else:
+        st.info("Still waiting for your approval. After entering your PIN, press the button below again.")
+
+
 @st.dialog("Unlock this paper", width="medium", on_dismiss=cancel_payment)
 def payment_dialog(pending):
     st.markdown(f"**{pending['course_code']} — {pending['course_name']}**")
     st.caption(f"{pending['paper_year']} paper · {pending['university']}")
-    pages = pending.get("page_count") or get_paper_page_count(pending["paper_id"]) or 1
-    total = paper_price(pages)
+    total = price_for(pending["college"], pending["school"])
     st.markdown(f"## {format_price(total)}")
-    st.caption(f"{pages} pages × UGX {PRICE_PER_PAGE:,} per page")
-    merchant = os.environ.get("PAYMENT_MOMO_NUMBER")
-    send_to = f" to **{merchant}**" if merchant else ""
-    st.markdown(
-        f"1. Send **{format_price(total)}**{send_to} with MTN MoMo or Airtel Money.\n"
-        "2. Enter the number you paid from and the transaction ID from the confirmation SMS.\n"
-        "3. The paper opens straight away and stays in **My Papers**, where you can read it online at any time.\n"
-        "4. Navigate the paper **page by page** using the Prev / Next buttons in the reader."
-    )
-    saved_phone = get_user_phone(st.session_state.current_user) or ""
-    if saved_phone.startswith("+256"):
-        saved_phone = "0" + saved_phone[4:]
+    st.caption("One-time payment for this PDF")
+    available = [network for network in NETWORKS if network_configured(network)]
+    if not available:
+        st.warning("Mobile Money payments are not set up yet. Please check back later.")
+        return
+    if payments_simulated():
+        st.caption("🧪 Test mode: no prompt is sent and no money is taken.")
+    email = st.session_state.current_user
+    reference = open_payment_request(email, pending["paper_id"])
+    if reference:
+        st.markdown("A payment request is waiting on your phone. Enter your PIN there.")
+        if st.button("I have entered my PIN", type="primary", width="stretch"):
+            wait_for_payment(reference, pending, seconds=15)
+        return
+
+    st.markdown("Enter your number. A message will appear on your phone: type your **Mobile Money PIN there** to pay. "
+                "Never type your PIN into this website.")
+    saved_phone = get_user_phone(email) or ""
     with st.form("payment_form", border=False):
-        phone = st.text_input("Mobile Money number", value=saved_phone, placeholder="07XXXXXXXX")
-        reference = st.text_input("Transaction ID", placeholder="e.g. MP240612.1234.A56789")
-        if st.form_submit_button(f"Confirm payment of {format_price(total)}", type="primary", width="stretch"):
-            normalized = normalize_phone(phone)
-            if not normalized:
-                st.error("Enter a valid phone number, e.g. 0772123456.")
-            elif len(reference.strip()) < 4:
-                st.error("Enter the transaction ID from your Mobile Money confirmation SMS.")
-            elif not get_paper(pending["paper_id"]):
-                st.error("This paper is no longer available. Please contact the administrator.")
+        phone = st.text_input("Mobile Money number", value=local_phone(saved_phone), placeholder="07XXXXXXXX")
+        guess = network_for_phone(saved_phone)
+        network = st.radio("Network", available, index=available.index(guess) if guess in available else 0,
+                           format_func=NETWORKS.get, horizontal=True)
+        submitted = st.form_submit_button(f"Send payment request for {format_price(total)}", type="primary", width="stretch")
+    if submitted:
+        normalized = normalize_phone(phone)
+        if not normalized or not normalized.startswith("+256"):
+            st.error("Enter a Ugandan phone number, e.g. 0772123456.")
+        elif not get_paper(pending["paper_id"]):
+            st.error("This paper is no longer available. Please contact the administrator.")
+        else:
+            reference, problem = create_payment_request(email, pending, network, normalized, total)
+            if problem:
+                st.error(problem)
             else:
-                record_download(
-                    st.session_state.current_user, pending["university"], pending["college"], pending["school"],
-                    pending["course_code"], pending["course_name"], total, reference.strip(), normalized,
-                    pending["paper_id"],
-                )
-                st.session_state.pending_payment = None
-                record_paper_view(pending["paper_id"], pending["university"], pending["college"])
-                st.session_state.open_paper_id = pending["paper_id"]
-                st.session_state.flash = "Payment recorded — your paper is open. You can find it again in My Papers."
-                st.rerun()
+                wait_for_payment(reference, pending)
 
 
 # ---------------------------------------------------------------------------
@@ -1859,7 +2059,8 @@ def render_course_unit_row(uni, college, school, programme, unit, papers, purcha
         with cols[0]:
             st.markdown(
                 f'<span class="up-code">{escape(unit["code"])}</span>&nbsp; <b>{escape(unit["name"])}</b><br>'
-                f'<span class="up-muted">{unit["credits"]} credit units · Year {unit["year"]}, {semester_label(unit["semester"])}</span>',
+                + ('<span class="up-muted">Entrance examination</span>' if college["name"] == ENTRANCE_COLLEGE else
+                   f'<span class="up-muted">{unit["credits"]} credit units · Year {unit["year"]}, {semester_label(unit["semester"])}</span>'),
                 unsafe_allow_html=True,
             )
             if show_context:
@@ -1890,11 +2091,8 @@ def render_course_unit_row(uni, college, school, programme, unit, papers, purcha
                     args=(paper_id, uni["name"], college["name"]), width="stretch",
                 )
             else:
-                _pc = get_paper_page_count(paper_id)
-                _label = (f"Pay {format_price(paper_price(_pc))} ({_pc} pp)"
-                          if _pc else f"UGX {PRICE_PER_PAGE:,}/page")
                 st.button(
-                    _label, key=f"pay_{key_prefix}{unit['id']}", width="stretch",
+                    f"Pay {format_price(price_for(college['name'], school['name']))}", key=f"pay_{key_prefix}{unit['id']}", width="stretch",
                     on_click=start_payment, args=({
                         "paper_id": paper_id,
                         "paper_year": years_by_id[paper_id],
@@ -1903,7 +2101,6 @@ def render_course_unit_row(uni, college, school, programme, unit, papers, purcha
                         "school": school["name"],
                         "course_code": unit["code"],
                         "course_name": unit["name"],
-                        "page_count": _pc,
                     },),
                 )
 
@@ -2042,13 +2239,22 @@ def render_university_details(university_slug, papers, purchased):
         return
 
     cols = st.columns(3)
-    all_colleges = {c["id"]: c for c in uni["colleges"]}
+    all_colleges = {c["id"]: c for c in uni["colleges"]
+                    if is_admin() or (c["name"] == MASTERS_COLLEGE) == is_masters()}
+    if not all_colleges:
+        st.info("Nothing is listed for your level at this university yet.")
+        return
     if not is_admin():
         _, user_college_id = get_user_college(st.session_state.current_user)
         if user_college_id and user_college_id in all_colleges:
-            # Student sees only their own college — no selectbox shown.
-            college = all_colleges[user_college_id]
-            cols[0].markdown(f"**{college['name']}**")
+            # Student sees only their own college, plus the entrance exams.
+            allowed = [user_college_id] + [cid for cid, c in all_colleges.items()
+                                           if c["name"] == ENTRANCE_COLLEGE and cid != user_college_id]
+            if len(allowed) == 1:
+                college = all_colleges[user_college_id]
+                cols[0].markdown(f"**{college['name']}**")
+            else:
+                college = all_colleges[cols[0].selectbox("College / Faculty", allowed, format_func=lambda cid: all_colleges[cid]["name"], key=f"college_{uni['id']}")]
         else:
             college = all_colleges[cols[0].selectbox("College / Faculty", list(all_colleges), format_func=lambda cid: all_colleges[cid]["name"], key=f"college_{uni['id']}")]
     else:
@@ -2076,6 +2282,10 @@ def render_university_details(university_slug, papers, purchased):
         st.info("No course units have been added for this school yet. Choose another school or department.")
         return
 
+    if college["name"] == ENTRANCE_COLLEGE:
+        for unit in programme["course_units"]:
+            render_course_unit_row(uni, college, school, programme, unit, papers, purchased)
+        return
     year_key = f"year_{programme['id']}"
     if st.session_state.get(year_key) not in years:
         st.session_state[year_key] = years[0]
@@ -2257,12 +2467,12 @@ def render_home(papers):
         else:
             hero(
                 "Revise with real past papers",
-                f"Past examination papers from {len(catalog)} Ugandan universities. Find your course unit, pay UGX {PRICE_PER_PAGE:,}/page and start revising.",
+                f"Past examination papers from {len(catalog)} Ugandan universities. Find your course unit, pay UGX {PRICE_PER_PAPER:,} per paper and start revising.",
             )
     else:
         hero(
             "Revise with real past papers",
-            f"Past examination papers from {len(catalog)} Ugandan universities. Find your course unit, pay UGX {PRICE_PER_PAGE:,}/page and start revising.",
+            f"Past examination papers from {len(catalog)} Ugandan universities. Find your course unit, pay UGX {PRICE_PER_PAPER:,} per paper and start revising.",
         )
     st.text_input(
         "Find your paper", key="home_search", on_change=home_search_submitted,
@@ -2283,7 +2493,7 @@ def render_home(papers):
     steps = st.columns(3)
     for col, (number, title, text) in zip(steps, [
         ("1", "Find your course unit", "Search by code, or pick university → college → school → year → semester."),
-        ("2", f"UGX {PRICE_PER_PAGE:,} per page", "Pay once per paper (UGX 200 × number of pages) with MTN MoMo or Airtel Money."),
+        ("2", f"UGX {PRICE_PER_PAPER:,} per paper", "Pay once per paper with MTN MoMo or Airtel Money."),
         ("3", "Read and study online", "Read the paper in the app at any time and ask Gemini to explain questions."),
     ]):
         with col.container(border=True, height="stretch"):
@@ -3700,8 +3910,8 @@ def render_admin_upload():
     mc[4].metric("Revenue",       format_price(total_revenue))
     st.divider()
 
-    analytics_tab, papers_tab, catalog_tab, students_tab, downloads_tab, reports_tab, notif_tab, audit_tab, backup_tab = st.tabs(
-        ["📈 Analytics", "📄 Papers", "🗂️ Catalog", "👥 Students", "💳 Downloads", "📊 Reports", "🔔 Notifications", "🔍 Audit Log", "💾 Backup"]
+    analytics_tab, papers_tab, mature_tab, law_tab, catalog_tab, students_tab, downloads_tab, reports_tab, notif_tab, audit_tab, backup_tab = st.tabs(
+        ["📈 Analytics", "📄 Papers", *ADMIN_EXAM_PAGES, "🗂️ Catalog", "👥 Students", "💳 Downloads", "📊 Reports", "🔔 Notifications", "🔍 Audit Log", "💾 Backup"]
     )
 
     with analytics_tab:
@@ -3709,6 +3919,12 @@ def render_admin_upload():
 
     with papers_tab:
         render_admin_papers_tab()
+
+    papers = available_papers()
+    with mature_tab:
+        render_applicant_exams("mature", papers, set())
+    with law_tab:
+        render_applicant_exams("law", papers, set())
 
     with catalog_tab:
         cat_add_tab, cat_edit_tab, cat_sync_tab = st.tabs(["➕ Add College / School", "✏️ Edit Catalog", "🔄 Sync / Import"])
@@ -3999,7 +4215,13 @@ def _college_pickers(form_key_prefix):
     )
     if uni_id is None:
         return None, None
-    colleges = get_colleges_for_select(uni_id)
+    colleges = [row for row in get_colleges_for_select(uni_id) if row[1] != MASTERS_COLLEGE]
+    if st.session_state.get("login_type") == "masters":   # no college to choose
+        conn = get_db_connection()
+        slug_row = conn.execute("SELECT slug FROM universities WHERE id = ?", (uni_id,)).fetchone()
+        conn.close()
+        return (slug_row[0] if slug_row else None), next(
+            (row[0] for row in get_colleges_for_select(uni_id) if row[1] == MASTERS_COLLEGE), None)
     if not colleges:
         st.caption("No colleges listed for this university yet.")
         return None, None
@@ -4018,23 +4240,109 @@ def _college_pickers(form_key_prefix):
     return (slug_row[0] if slug_row else None), college_id
 
 
+USER_TYPES = {"student": "🎓 Bachelor's / Diploma", "masters": "📘 Master's", "mature": "🧑‍💼 Mature Entry", "law": "⚖️ Law Pre-Entry"}
+APPLICANT_EXAMS = {"mature": "Mature Age Entry", "law": "Law Pre-Entry"}   # school names in the catalog
+
+
+def is_masters():
+    return not is_admin() and st.session_state.get("user_type") == "masters"
+
+
+def is_applicant():
+    return not is_admin() and st.session_state.get("user_type") in APPLICANT_EXAMS
+
+
+def exam_universities(user_type):
+    """[(university, college, school)] for every university offering this entry exam."""
+    return [
+        (uni, college, school)
+        for uni in load_catalog()
+        for college in uni["colleges"] if college["name"] == ENTRANCE_COLLEGE
+        for school in college["schools"] if school["name"] == APPLICANT_EXAMS[user_type]
+    ]
+
+
+def _applicant_university_picker(user_type, key):
+    names = {uni["slug"]: uni["name"] for uni, _, _ in exam_universities(user_type)}
+    return st.selectbox(
+        "University you are applying to", [None] + list(names),
+        format_func=lambda slug: "-- Select a university --" if slug is None else names[slug], key=key,
+    )
+
+
+def render_exam_upload(user_type, school):
+    """Admin: add a PDF to this entry exam without going through year and semester."""
+    units = {unit["id"]: unit for programme in school["programmes"] for unit in programme["course_units"]}
+    with st.form(f"exam_upload_{user_type}_{school['id']}", clear_on_submit=True):
+        st.markdown("**Upload a past paper**")
+        unit_id = st.selectbox("Paper", list(units), format_func=lambda uid: units[uid]["name"])
+        exam_year = st.text_input("Examination year", placeholder="e.g. 2025").strip()
+        uploaded = st.file_uploader("PDF", type=["pdf"])
+        if not st.form_submit_button("📤 Upload paper", type="primary", width="stretch"):
+            return
+        if not unit_id or not exam_year or not uploaded:
+            st.error("Choose the paper, enter the examination year and attach a PDF.")
+            return
+        data = uploaded.getvalue()
+        if not data.startswith(b"%PDF"):
+            st.error("That file is not a valid PDF.")
+            return
+        unit = units[unit_id]
+        safe_year = re.sub(r"[^0-9A-Za-z-]", "-", exam_year)
+        filename = f"{unit['code']}_{unit_id}_{safe_year}_{os.path.basename(uploaded.name).replace(' ', '_')}"
+        with open(os.path.join(UPLOAD_DIR, filename), "wb") as handle:
+            handle.write(data)
+        meta = extract_pdf_metadata(data)
+        save_paper_metadata(unit["code"], exam_year, filename, unit_id, page_count=meta.get("pages"),
+                            file_size_kb=meta.get("size_kb"), pdf_title=meta.get("title"), pdf_date=meta.get("date"))
+        load_catalog.clear()
+        st.session_state.flash = f"Uploaded {unit['name']} ({exam_year})."
+        st.rerun()
+
+
+def render_applicant_exams(user_type, papers, purchased):
+    """The entry exam papers: the only catalog page an applicant sees; the admin can also upload here."""
+    exam = APPLICANT_EXAMS[user_type]
+    hero(f"{exam} past papers", f"Choose a university. Each PDF costs UGX {ENTRANCE_PRICES[exam]:,}.", compact=True)
+    offered = {uni["slug"]: (uni, college, school) for uni, college, school in exam_universities(user_type)}
+    if not offered:
+        st.info(f"No university has {exam} papers listed yet.")
+        return
+    mine, _ = get_user_college(st.session_state.current_user)
+    slug = st.selectbox(
+        "University", list(offered), index=list(offered).index(mine) if mine in offered else 0,
+        format_func=lambda value: offered[value][0]["name"], key=f"applicant_uni_{user_type}",
+    )
+    uni, college, school = offered[slug]
+    for programme in school["programmes"]:
+        for unit in programme["course_units"]:
+            render_course_unit_row(uni, college, school, programme, unit, papers, purchased)
+    if is_admin():
+        render_exam_upload(user_type, school)
+
+
 def render_simple_registration():
     """Sign-up without a verification code: the email only has to look valid. The account works at once."""
+    user_type = st.session_state.login_type
+    applicant = user_type in APPLICANT_EXAMS
     with st.form("register_form"):
         email = st.text_input("Email address", placeholder="student@example.com").strip().lower()
-        student_raw = st.text_input("Student number", placeholder="e.g. 2100712345 or 21/U/12345")
+        student_raw = "" if applicant else st.text_input("Student number", placeholder="e.g. 2100712345 or 21/U/12345")
         phone_raw = st.text_input("Phone number", placeholder="07XXXXXXXX or +2567XXXXXXXX")
-        university_slug, college_id = _college_pickers("simple_reg")
+        if applicant:
+            university_slug, college_id = _applicant_university_picker(user_type, f"simple_reg_{user_type}"), None
+        else:
+            university_slug, college_id = _college_pickers("simple_reg")
         cols = st.columns(2)
         password = cols[0].text_input("Password (8+ characters)", type="password")
         confirm = cols[1].text_input("Confirm password", type="password")
         if st.form_submit_button("Create account", type="primary", width="stretch"):
-            problem, student_number, phone = check_student_details(student_raw, phone_raw)
+            problem, student_number, phone = check_student_details(student_raw, phone_raw, need_student_number=not applicant)
             if not EMAIL_PATTERN.match(email):
                 st.error("Enter a valid email address, e.g. student@example.com.")
             elif not university_slug:
                 st.error("Please select your university.")
-            elif not college_id:
+            elif not college_id and not applicant:
                 st.error("Please select your college / faculty.")
             elif problem:
                 st.error(problem)
@@ -4047,6 +4355,7 @@ def render_simple_registration():
             else:
                 st.session_state.logged_in = True
                 st.session_state.current_user = email
+                st.session_state.user_type = user_type
                 st.session_state.flash = "Welcome to UNIPAST! Your account is ready."
                 st.rerun()
 
@@ -4068,6 +4377,8 @@ def render_auth_screen():
             render_password_reset_screen()
             return
 
+        user_type = st.radio("Your level", list(USER_TYPES), format_func=USER_TYPES.get, horizontal=True, key="login_type")
+        applicant = user_type in APPLICANT_EXAMS
         sign_in_tab, register_tab = st.tabs(["Sign in", "Create account"])
         with sign_in_tab:
             with st.form("sign_in_form"):
@@ -4076,6 +4387,8 @@ def render_auth_screen():
                 password = st.text_input("Password", type="password")
                 if st.form_submit_button("Sign in", type="primary", width="stretch"):
                     status = authenticate(email, password) if email and password else "invalid"
+                    if status in ("ok", "unverified"):
+                        st.session_state.user_type = user_type
                     if status == "ok":
                         st.session_state.logged_in = True
                         st.session_state.current_user = email
@@ -4106,20 +4419,23 @@ def render_auth_screen():
                 st.caption("🧪 Test mode: no email or SMS provider is set up, so verification codes appear on screen.")
             with st.form("register_form"):
                 email = st.text_input("Email address", placeholder="student@example.com").strip().lower()
-                student_raw = st.text_input("Student number", placeholder="e.g. 2100712345 or 21/U/12345")
+                student_raw = "" if applicant else st.text_input("Student number", placeholder="e.g. 2100712345 or 21/U/12345")
                 phone_raw = st.text_input("Phone number", placeholder="07XXXXXXXX or +2567XXXXXXXX")
-                university_slug, college_id = _college_pickers("verif_reg")
+                if applicant:
+                    university_slug, college_id = _applicant_university_picker(user_type, f"verif_reg_{user_type}"), None
+                else:
+                    university_slug, college_id = _college_pickers("verif_reg")
                 cols = st.columns(2)
                 password = cols[0].text_input("Password (8+ characters)", type="password")
                 confirm = cols[1].text_input("Confirm password", type="password")
                 channel = st.radio("Send my verification code by", available, horizontal=True)
                 if st.form_submit_button("Create account", type="primary", width="stretch"):
-                    problem, student_number, phone = check_student_details(student_raw, phone_raw, except_email=email)
+                    problem, student_number, phone = check_student_details(student_raw, phone_raw, except_email=email, need_student_number=not applicant)
                     if not EMAIL_PATTERN.match(email):
                         st.error("Enter a valid email address, e.g. student@example.com.")
                     elif not university_slug:
                         st.error("Please select your university.")
-                    elif not college_id:
+                    elif not college_id and not applicant:
                         st.error("Please select your college / faculty.")
                     elif problem:
                         st.error(problem)
@@ -4130,6 +4446,7 @@ def render_auth_screen():
                     elif email == ADMIN_EMAIL or not register_user(email, password, phone, student_number=student_number, university_slug=university_slug, college_id=college_id):
                         st.error("This email is already registered. Please sign in.")
                     else:
+                        st.session_state.user_type = user_type
                         start_verification(email, channel.lower())
 
 
@@ -4726,17 +5043,21 @@ def render_student_dashboard():
 def render_sidebar():
     with st.sidebar:
         st.markdown("## 🎓 UNIPAST")
-        role = "Administrator" if is_admin() else "Student"
+        role = ("Administrator" if is_admin() else "Master's student" if is_masters() else
+                f"{APPLICANT_EXAMS[st.session_state.user_type]} applicant" if is_applicant() else "Student")
         st.markdown(
             f'<div class="up-user">{role}<br><b>{escape(st.session_state.current_user)}</b></div>',
             unsafe_allow_html=True,
         )
-        if not is_admin():
+        if not is_admin() and not is_applicant():
             render_student_details_box()
-        options = [NAV_HOME, NAV_BROWSE, NAV_MINE, NAV_DASHBOARD] + ([NAV_ADMIN] if is_admin() else [])
+        options = [NAV_HOME, NAV_BROWSE, NAV_MINE, NAV_DASHBOARD] + (list(ADMIN_EXAM_PAGES) + [NAV_ADMIN] if is_admin() else [])
+        if is_applicant():
+            options = [NAV_HOME, NAV_MINE]
         st.radio("Navigate", options, key="nav", label_visibility="collapsed", on_change=close_paper)
         st.divider()
-        st.caption(f"💳 UGX {PRICE_PER_PAGE:,} per page · paid once per paper")
+        price = ENTRANCE_PRICES[APPLICANT_EXAMS[st.session_state.user_type]] if is_applicant() else PRICE_PER_PAPER
+        st.caption(f"💳 UGX {price:,} per paper · paid once")
         st.caption("🔒 Papers are read online in the app only. Downloading, printing and screenshots are blocked.")
         st.button("Sign out", on_click=sign_out, width="stretch")
 
@@ -4745,6 +5066,7 @@ init_db()
 
 for key, default in {
     "logged_in": False,
+    "user_type": "student",
     "current_user": None,
     "nav": NAV_HOME,
     "selected_university": None,
@@ -4772,7 +5094,7 @@ if not st.session_state.logged_in:
 keep_widget_state()
 render_sidebar()
 
-if not is_admin() and student_details_missing(st.session_state.current_user):
+if not is_admin() and not is_applicant() and student_details_missing(st.session_state.current_user):
     render_complete_profile()
     st.stop()
 
@@ -4790,10 +5112,16 @@ if st.session_state.open_paper_id:
 if st.session_state.pending_payment:
     payment_dialog(st.session_state.pending_payment)
 
+if st.session_state.nav == NAV_MINE:
+    settle_open_payments(st.session_state.current_user)
 current_papers = available_papers()
 current_purchases = purchased_paper_ids(st.session_state.current_user)
 section = st.session_state.nav
-if section == NAV_BROWSE:
+if is_applicant() and section != NAV_MINE:
+    render_applicant_exams(st.session_state.user_type, current_papers, current_purchases)
+elif is_admin() and section in ADMIN_EXAM_PAGES:
+    render_applicant_exams(ADMIN_EXAM_PAGES[section], current_papers, current_purchases)
+elif section == NAV_BROWSE:
     render_browse(current_papers, current_purchases)
 elif section == NAV_MINE:
     render_my_downloads()
